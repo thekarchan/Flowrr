@@ -1,0 +1,133 @@
+{
+  "ext": {},
+  "graph": {
+    "edges": [
+      {
+        "from": {
+          "node": "n1",
+          "port": "s"
+        },
+        "id": "e1",
+        "label": "",
+        "to": {
+          "node": "n2",
+          "port": "n"
+        }
+      },
+      {
+        "from": {
+          "node": "n2",
+          "port": "s"
+        },
+        "id": "e2",
+        "label": "",
+        "to": {
+          "node": "n3",
+          "port": "n"
+        }
+      },
+      {
+        "from": {
+          "node": "n3",
+          "port": "e"
+        },
+        "id": "e3",
+        "label": "是",
+        "to": {
+          "node": "n4",
+          "port": "w"
+        }
+      }
+    ],
+    "groups": [
+      {
+        "bounds": {
+          "h": 190,
+          "w": 176,
+          "x": 0,
+          "y": 20
+        },
+        "children": [
+          "n1",
+          "n2"
+        ],
+        "id": "g1",
+        "kind": "lane",
+        "title": "前台"
+      }
+    ],
+    "nodes": [
+      {
+        "id": "n1",
+        "parent": "g1",
+        "pinned": true,
+        "pos": {
+          "x": 40,
+          "y": 40
+        },
+        "shape": "stadium",
+        "size": {
+          "h": 44,
+          "w": 96
+        },
+        "text": "用户",
+        "type": "actor"
+      },
+      {
+        "id": "n2",
+        "parent": "g1",
+        "pos": {
+          "x": 24,
+          "y": 140
+        },
+        "size": {
+          "h": 48,
+          "w": 128
+        },
+        "style": {
+          "fill": "theme:node.fill"
+        },
+        "text": "提交订单",
+        "type": "process"
+      },
+      {
+        "id": "n3",
+        "pos": {
+          "x": 16,
+          "y": 240
+        },
+        "shape": "diamond",
+        "size": {
+          "h": 72,
+          "w": 144
+        },
+        "text": "库存足够？",
+        "type": "decision"
+      },
+      {
+        "id": "n4",
+        "pos": {
+          "x": 232,
+          "y": 248
+        },
+        "size": {
+          "h": 48,
+          "w": 128
+        },
+        "text": "扣减库存",
+        "type": "process"
+      }
+    ]
+  },
+  "id": "0F4C1D2A-3B7E-4A55-9C21-8D6E2F1B0A44",
+  "layout": {
+    "direction": "TB",
+    "engine": "manual"
+  },
+  "meta": {
+    "createdAt": "2026-12-01T03:00:00Z",
+    "title": "下单流程"
+  },
+  "themeId": "mono",
+  "version": 1
+}

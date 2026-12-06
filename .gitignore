@@ -1,0 +1,29 @@
+# 构建产物
+build/
+DerivedData/
+.build/
+
+# 生成物
+Flowrr.xcodeproj/
+
+# Xcode
+*.xcuserstate
+xcuserdata/
+*.xcworkspace/xcuserdata/
+
+# macOS
+.DS_Store
+
+# 产品文档不进仓库（放 ~/MNN/Flowrr）
+docs/
+*.md.bak
+
+# Private development materials
+AGENTS.md
+*PROMPTS.md
+**/prompts/
+**/PROMPTS/
+
+# Local tooling configuration
+.*assistant*/
+*.private.md

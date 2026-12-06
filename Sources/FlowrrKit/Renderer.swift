@@ -1,0 +1,663 @@
+import AppKit
+
+/// 纯绘制：不依赖 NSView，可在任意 NSGraphicsContext 里跑（后续 PDF 导出复用）。
+public enum Renderer {
+    public static let nodeFontSize: CGFloat = 13
+    public static let labelFontSize: CGFloat = 11
+    public static let cornerRadius: CGFloat = 8
+    public static let textInset: CGFloat = 10
+    public static let selectionDashPattern: [CGFloat] = [5, 3]
+
+    public static func selectionDashPhase(distance: CGFloat, zoom: CGFloat) -> CGFloat {
+        let period = selectionDashPattern.reduce(0, +)
+        guard period > 0, zoom > 0 else { return 0 }
+        return -((distance * 0.75).truncatingRemainder(dividingBy: period)) / zoom
+    }
+
+    /// Owned by one canvas. Drawing layouts are reused during zoom, selection and drag.
+    public final class Cache {
+        fileprivate struct TextKey: Hashable {
+            let text: String
+            let width: CGFloat
+            let color: NSColor
+            let style: NodeTextStyle
+        }
+
+        private struct LabelKey: Hashable {
+            let text: String
+            let color: NSColor
+        }
+
+        private var blocks: [TextKey: TextLayout.Block] = [:]
+        private var edgeLayouts: [String: (key: EdgeLayoutKey, layout: EdgeLayout)] = [:]
+        private var labels: [LabelKey: LabelLayout] = [:]
+
+        public init() {}
+
+        fileprivate func block(for node: Node, width: CGFloat, color: NSColor) -> TextLayout.Block {
+            let style = node.textStyle
+            let key = TextKey(text: node.text, width: width, color: color, style: style)
+            if let block = blocks[key] { return block }
+            let block = TextLayout.Block(node.text, width: width, font: style.font(), alignment: style.alignment, color: color)
+            if blocks.count >= 512 { blocks.removeAll(keepingCapacity: true) }
+            blocks[key] = block
+            return block
+        }
+
+        fileprivate func edgeLayout(for edge: Edge, from source: Node, to target: Node) -> EdgeLayout {
+            let key = EdgeLayoutKey(
+                source: source.rect, target: target.rect,
+                sourcePort: edge.from.port ?? .auto, targetPort: edge.to.port ?? .auto,
+                kind: edge.effectiveKind, arrow: edge.effectiveArrow, ornament: edge.ornament,
+                sourceShape: source.effectiveShape, targetShape: target.effectiveShape
+            )
+            if let cached = edgeLayouts[edge.id], cached.key == key { return cached.layout }
+
+            let layout = Renderer.makeEdgeLayout(edge, from: source, to: target)
+            if edgeLayouts.count >= 1024, edgeLayouts[edge.id] == nil {
+                edgeLayouts.removeAll(keepingCapacity: true)
+            }
+            edgeLayouts[edge.id] = (key, layout)
+            return layout
+        }
+
+        fileprivate func label(for text: String, color: NSColor) -> LabelLayout {
+            let key = LabelKey(text: text, color: color)
+            if let label = labels[key] { return label }
+            let label = Renderer.makeLabelLayout(text, color: color)
+            if labels.count >= 512 { labels.removeAll(keepingCapacity: true) }
+            labels[key] = label
+            return label
+        }
+    }
+
+    private struct EdgeLayoutKey: Equatable {
+        let source: Rect2
+        let target: Rect2
+        let sourcePort: Port
+        let targetPort: Port
+        let kind: EdgeKind
+        let arrow: ArrowStyle
+        let ornament: EdgeOrnament?
+        let sourceShape: NodeShape
+        let targetShape: NodeShape
+    }
+
+    fileprivate struct EdgeLayout {
+        let stroke: NSBezierPath
+        let blockCenterline: NSBezierPath?
+        let startArrow: NSBezierPath?
+        let endArrow: NSBezierPath?
+        let labelPoint: CGPoint
+        let endpoints: (source: CGPoint, target: CGPoint)
+    }
+
+    fileprivate struct LabelLayout {
+        let text: NSAttributedString
+        let size: CGSize
+    }
+
+    public static func draw(
+        document: FlowDocument,
+        theme: Theme,
+        selection: Set<String>,
+        transform: CanvasTransform,
+        in bounds: CGRect,
+        fillBackground: Bool = true,
+        cache: Cache? = nil,
+        selectableText: Bool = false,
+        hiddenTextNodeID: String? = nil,
+        hiddenLabelEdgeID: String? = nil,
+        hiddenTitleGroupID: String? = nil,
+        flowBranches: [String: FlowTrace.Branch] = [:],
+        flowDistance: CGFloat = 0
+    ) {
+        if fillBackground {
+            theme.canvas.setFill()
+            NSBezierPath(rect: bounds).fill()
+        }
+
+        guard let context = NSGraphicsContext.current else { return }
+        context.saveGraphicsState()
+        defer { context.restoreGraphicsState() }
+
+        let cg = context.cgContext
+        cg.translateBy(x: transform.pan.x, y: transform.pan.y)
+        cg.scaleBy(x: transform.zoom, y: transform.zoom)
+
+        let topLeft = transform.documentPoint(bounds.origin)
+        let bottomRight = transform.documentPoint(CGPoint(x: bounds.maxX, y: bounds.maxY))
+        let viewport = CanvasInteraction.marquee(from: topLeft, to: bottomRight)
+        let visible = viewport.insetBy(dx: -18, dy: -18)
+        let selectionWidth = 1.5 / transform.zoom
+        let selectionPhase = selectionDashPhase(distance: flowDistance, zoom: transform.zoom)
+        drawGroups(document.graph, theme: theme, visible: visible, selection: selection,
+                   selectionWidth: selectionWidth, selectionPhase: selectionPhase,
+                   hiddenTitleGroupID: hiddenTitleGroupID, zoom: transform.zoom)
+        drawEdges(document.graph, theme: theme, visible: visible, cache: cache,
+                  selection: selection, selectionWidth: selectionWidth, selectionPhase: selectionPhase,
+                  hiddenLabelEdgeID: hiddenLabelEdgeID,
+                  flowBranches: flowBranches, flowDistance: flowDistance, zoom: transform.zoom)
+        drawNodes(document.graph.nodes, theme: theme, visible: visible,
+                  cache: cache, selectableText: selectableText, hiddenTextNodeID: hiddenTextNodeID,
+                  selection: selection, selectionWidth: selectionWidth, selectionPhase: selectionPhase,
+                  zoom: transform.zoom)
+    }
+
+    // MARK: 分组 / 泳道
+
+    private static func drawGroups(
+        _ graph: Graph, theme: Theme, visible: CGRect, selection: Set<String>,
+        selectionWidth: CGFloat, selectionPhase: CGFloat, hiddenTitleGroupID: String?, zoom: CGFloat
+    ) {
+        let groupBounds = GraphGrouping.bounds(in: graph)
+        let selectedDash: [CGFloat] = selectionDashPattern.map { $0 / zoom }
+        let unselectedDash: [CGFloat] = [5 / zoom, 4 / zoom]
+        for group in graph.groups {
+            guard let bounds = groupBounds[group.id], visible.intersects(bounds) else { continue }
+            let path = NSBezierPath(roundedRect: bounds, xRadius: 10, yRadius: 10)
+            theme.laneFill.setFill()
+            path.fill()
+            let selected = selection.contains(group.id)
+            (selected ? theme.selection : theme.groupStroke).setStroke()
+            path.lineWidth = selected ? max(1, selectionWidth) : 1
+            path.lineCapStyle = .round
+            if selected {
+                path.setLineDash(selectedDash, count: selectedDash.count, phase: selectionPhase)
+            } else {
+                path.setLineDash(unselectedDash, count: unselectedDash.count, phase: 0)
+            }
+            path.stroke()
+
+            if group.id != hiddenTitleGroupID, let title = group.title, !title.isEmpty {
+                let rect = GraphGrouping.titleRect(in: bounds)
+                guard rect.width > 0 else { continue }
+                drawText(title, in: rect, font: .systemFont(ofSize: labelFontSize, weight: .semibold),
+                         color: theme.groupTitle, alignment: .left)
+            }
+        }
+    }
+
+    // MARK: 边
+
+    public static func flowTraceBounds(
+        in graph: Graph, branches: [String: FlowTrace.Branch], cache: Cache
+    ) -> CGRect {
+        guard !branches.isEmpty else { return .null }
+        let nodes = graph.nodesByID
+        var bounds = CGRect.null
+        for edge in graph.edges where branches[edge.id] != nil {
+            guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
+            let layout = cache.edgeLayout(for: edge, from: from, to: to)
+            let path = layout.blockCenterline ?? layout.stroke
+            if !path.isEmpty { bounds = bounds.union(path.bounds) }
+        }
+        return bounds
+    }
+
+    public static func selectionAnimationBounds(
+        in graph: Graph, selection: Set<String>, cache: Cache? = nil
+    ) -> CGRect {
+        guard !selection.isEmpty else { return .null }
+        var bounds = CGRect.null
+        for node in graph.nodes where selection.contains(node.id) {
+            let outline = nodeOutline(for: node, expansion: 4)
+            if !outline.isEmpty { bounds = bounds.union(outline.bounds) }
+        }
+        let groupBounds = GraphGrouping.bounds(in: graph)
+        for group in graph.groups where selection.contains(group.id) {
+            if let rect = groupBounds[group.id] {
+                bounds = bounds.union(rect)
+            }
+        }
+        if !graph.edges.isEmpty {
+            let nodes = graph.nodesByID
+            for edge in graph.edges where selection.contains(edge.id) {
+                guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
+                let layout = cache?.edgeLayout(for: edge, from: from, to: to) ?? makeEdgeLayout(edge, from: from, to: to)
+                if !layout.stroke.isEmpty { bounds = bounds.union(layout.stroke.bounds) }
+                if let arrow = layout.startArrow, !arrow.isEmpty { bounds = bounds.union(arrow.bounds) }
+                if let arrow = layout.endArrow, !arrow.isEmpty { bounds = bounds.union(arrow.bounds) }
+            }
+        }
+        return bounds
+    }
+
+    private static func drawEdges(
+        _ graph: Graph, theme: Theme, visible: CGRect, cache: Cache?, selection: Set<String>,
+        selectionWidth: CGFloat, selectionPhase: CGFloat,
+        hiddenLabelEdgeID: String?,
+        flowBranches: [String: FlowTrace.Branch], flowDistance: CGFloat, zoom: CGFloat
+    ) {
+        guard !graph.edges.isEmpty else { return }
+        let nodes = graph.nodesByID
+        var branchColors: [FlowTrace.Branch: NSColor] = [:]
+        let flowDash: [CGFloat] = [7 / zoom, 5 / zoom]
+        let flowPhase = -flowDistance.truncatingRemainder(dividingBy: 12) / zoom
+        let selectionDash: [CGFloat] = selectionDashPattern.map { $0 / zoom }
+        for edge in graph.edges {
+            guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
+            let extent = EdgeGeometry.hitBounds(for: edge, from: from, to: to)
+            let labelCount = max(edge.label?.utf16.count ?? 0, edge.sourceLabel?.utf16.count ?? 0,
+                                 edge.targetLabel?.utf16.count ?? 0)
+            let labelAllowance = CGFloat(labelCount) * labelFontSize
+            guard visible.intersects(extent.insetBy(dx: -labelAllowance, dy: labelCount > 0 ? -16 : 0)) else { continue }
+            let layout = cache?.edgeLayout(for: edge, from: from, to: to) ?? makeEdgeLayout(edge, from: from, to: to)
+            let selected = selection.contains(edge.id)
+            let appearance = MermaidAppearance(style: edge.style)
+            let width = appearance.width ?? 1.4
+            if let branch = flowBranches[edge.id] {
+                let color = branchColors[branch] ?? theme.flowBranchColor(branch)
+                branchColors[branch] = color
+                let path = layout.blockCenterline ?? layout.stroke
+                path.setLineDash(flowDash, count: flowDash.count, phase: flowPhase)
+                if layout.blockCenterline != nil {
+                    layout.stroke.setLineDash([], count: 0, phase: 0)
+                    color.setStroke()
+                    path.lineWidth = 2.5 / zoom
+                    path.stroke()
+                }
+                drawEdgeStroke(layout, ornament: edge.ornament, color: color, background: theme.canvas,
+                               lineWidth: layout.blockCenterline == nil ? 2.5 / zoom : width)
+            } else if selected {
+                layout.stroke.lineCapStyle = .round
+                layout.stroke.setLineDash(selectionDash, count: selectionDash.count, phase: selectionPhase)
+                drawEdgeStroke(layout, ornament: edge.ornament, color: theme.selection,
+                               background: theme.canvas, lineWidth: max(width, selectionWidth))
+            } else {
+                let dash = appearance.dash ?? edge.ornament?.dash ?? []
+                layout.stroke.setLineDash(dash, count: dash.count, phase: 0)
+                drawEdgeStroke(layout, ornament: edge.ornament,
+                               color: appearance.color("stroke") ?? theme.edge,
+                               background: theme.canvas, lineWidth: width)
+            }
+            let labelColor = appearance.color("color") ?? theme.edgeLabel
+            let centerLabel = edge.id == hiddenLabelEdgeID ? nil : edge.label
+            for (label, point) in [(centerLabel, EdgeGeometry.labelPosition(for: edge, at: layout.labelPoint)),
+                                   (edge.sourceLabel, layout.endpoints.source),
+                                   (edge.targetLabel, layout.endpoints.target)] {
+                guard let label, !label.isEmpty else { continue }
+                let metrics = cache?.label(for: label, color: labelColor)
+                    ?? makeLabelLayout(label, color: labelColor)
+                drawEdgeLabel(metrics, at: point, background: theme.edgeLabelBackground)
+            }
+        }
+    }
+
+    public static func drawEdgePreview(_ edge: Edge, from source: Node, to target: Node,
+                                       color: NSColor, background: NSColor) {
+        let layout = makeEdgeLayout(edge, from: source, to: target)
+        layout.stroke.setLineDash([6, 4], count: 2, phase: 0)
+        drawEdgeStroke(layout, ornament: edge.ornament, color: color, background: background)
+    }
+
+    private static func drawEdgeStroke(_ layout: EdgeLayout, ornament: EdgeOrnament?,
+                                       color: NSColor, background: NSColor, lineWidth: CGFloat = 1.4) {
+        color.setStroke()
+        layout.stroke.lineWidth = lineWidth
+        layout.stroke.stroke()
+        color.setFill()
+        layout.endArrow?.fill()
+        layout.startArrow?.fill()
+        if ornament == .message {
+            let icon = EdgeGeometry.messageIcon(at: layout.labelPoint)
+            let outline = NSBezierPath(cgPath: icon.outline)
+            background.setFill()
+            outline.fill()
+            outline.stroke()
+            NSBezierPath(cgPath: icon.fold).stroke()
+        }
+    }
+
+    private static func makeEdgeLayout(_ edge: Edge, from source: Node, to target: Node) -> EdgeLayout {
+        let points = EdgeGeometry.polyline(for: edge, from: source, to: target)
+        let arrow = edge.effectiveArrow
+        let trimmed = EdgeGeometry.trimmed(points, start: arrow == .both ? 6.8 : 0, end: arrow == .none ? 0 : 6.8)
+        // A route always contains both endpoints, even when they coincide.
+        let last = points[points.count - 1]
+        let block = edge.ornament == .block || edge.ornament == .link
+        let stroke = block
+            ? NSBezierPath(cgPath: EdgeGeometry.blockPath(from: points[0], to: last, arrow: arrow))
+            : edgePath(for: trimmed, cornerRadius: edge.effectiveKind == .orthogonal && edge.ornament != .curve ? 6 : 0)
+        stroke.lineJoinStyle = .round
+        let dash = edge.ornament?.dash ?? []
+        if !dash.isEmpty { stroke.setLineDash(dash, count: dash.count, phase: 0) }
+        let label = EdgeGeometry.midpoint(of: points)
+        return EdgeLayout(
+            stroke: stroke,
+            blockCenterline: block ? edgePath(for: trimmed) : nil,
+            startArrow: !block && arrow == .both
+                ? arrowOutline(at: points[0], direction: EdgeGeometry.direction(from: points[1], to: points[0]))
+                : nil,
+            endArrow: !block && arrow != .none
+                ? arrowOutline(at: last, direction: EdgeGeometry.direction(from: points[points.count - 2], to: last))
+                : nil,
+            labelPoint: label,
+            endpoints: EdgeGeometry.endpointLabelPositions(points)
+        )
+    }
+
+    public static func edgePath(for points: [CGPoint], cornerRadius: CGFloat = 6) -> NSBezierPath {
+        var clean: [CGPoint] = []
+        for point in points {
+            if let last = clean.last, hypot(point.x - last.x, point.y - last.y) <= 0.01 { continue }
+            clean.append(point)
+        }
+        let path = NSBezierPath()
+        path.lineJoinStyle = .round
+        path.lineCapStyle = .round
+        guard let first = clean.first, clean.count >= 2 else { return path }
+        path.move(to: first)
+        if cornerRadius > 0.5, clean.count >= 3 {
+            for index in 1 ..< clean.count - 1 {
+                let prev = clean[index - 1]
+                let curr = clean[index]
+                let next = clean[index + 1]
+                let len1 = hypot(curr.x - prev.x, curr.y - prev.y)
+                let len2 = hypot(next.x - curr.x, next.y - curr.y)
+                let radius = min(cornerRadius, len1 / 2, len2 / 2)
+                if radius > 0.5 {
+                    let entry = CGPoint(
+                        x: curr.x - (curr.x - prev.x) / len1 * radius,
+                        y: curr.y - (curr.y - prev.y) / len1 * radius
+                    )
+                    let exit = CGPoint(
+                        x: curr.x + (next.x - curr.x) / len2 * radius,
+                        y: curr.y + (next.y - curr.y) / len2 * radius
+                    )
+                    path.line(to: entry)
+                    path.curve(to: exit, controlPoint1: curr, controlPoint2: curr)
+                } else {
+                    path.line(to: curr)
+                }
+            }
+            path.line(to: clean.last!)
+        } else {
+            for point in clean.dropFirst() { path.line(to: point) }
+        }
+        return path
+    }
+
+    private static func arrowOutline(at point: CGPoint, direction: CGVector) -> NSBezierPath {
+        let points = EdgeGeometry.arrowHead(at: point, direction: direction)
+        let head = NSBezierPath()
+        guard let first = points.first else { return head }
+        head.move(to: first)
+        for vertex in points.dropFirst() { head.line(to: vertex) }
+        head.close()
+        return head
+    }
+
+    static func visualBounds(of document: FlowDocument, appearance: Appearance) -> CGRect {
+        var bounds = document.contentBounds
+        let graph = document.graph
+        let nodes = graph.nodesByID
+        let theme = Theme.resolve(document.themeId, appearance: appearance)
+        for node in graph.nodes {
+            let padding = (MermaidAppearance(style: node.style).width ?? 1) / 2 + (theme.nodeShadow == nil ? 0 : 6)
+            bounds = bounds.union(node.rect.cgRect.insetBy(dx: -padding, dy: -padding))
+        }
+        for edge in graph.edges {
+            guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
+            let layout = makeEdgeLayout(edge, from: from, to: to)
+            let width = (MermaidAppearance(style: edge.style).width ?? 1.4) / 2
+            bounds = bounds.union(layout.stroke.bounds.insetBy(dx: -width, dy: -width))
+            if let arrow = layout.startArrow { bounds = bounds.union(arrow.bounds) }
+            if let arrow = layout.endArrow { bounds = bounds.union(arrow.bounds) }
+            if edge.ornament == .message {
+                bounds = bounds.union(EdgeGeometry.messageIcon(at: layout.labelPoint).outline.boundingBoxOfPath)
+            }
+            for (label, point) in [(edge.label, EdgeGeometry.labelPosition(for: edge, at: layout.labelPoint)),
+                                   (edge.sourceLabel, layout.endpoints.source), (edge.targetLabel, layout.endpoints.target)] {
+                if let label, !label.isEmpty {
+                    bounds = bounds.union(labelRect(makeLabelLayout(label, color: theme.edgeLabel).size, at: point))
+                }
+            }
+        }
+        return bounds
+    }
+
+    private static func makeLabelLayout(_ text: String, color: NSColor) -> LabelLayout {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: labelFontSize, weight: .medium),
+            .foregroundColor: color
+        ]
+        let string = NSAttributedString(string: text, attributes: attributes)
+        return LabelLayout(text: string, size: string.size())
+    }
+
+    private static func labelRect(_ size: CGSize, at point: CGPoint) -> CGRect {
+        CGRect(
+            x: point.x - size.width / 2 - 4,
+            y: point.y - size.height / 2 - 2,
+            width: size.width + 8,
+            height: size.height + 4
+        )
+    }
+
+    private static func drawEdgeLabel(_ label: LabelLayout, at point: CGPoint, background: NSColor) {
+        let rect = labelRect(label.size, at: point)
+        background.setFill()
+        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+        label.text.draw(at: CGPoint(x: rect.minX + 4, y: rect.minY + 2))
+    }
+
+    // MARK: 节点
+
+    private static func drawNodes(
+        _ nodes: [Node], theme: Theme, visible: CGRect,
+        cache: Cache?, selectableText: Bool, hiddenTextNodeID: String?,
+        selection: Set<String>, selectionWidth: CGFloat, selectionPhase: CGFloat, zoom: CGFloat
+    ) {
+        let selectionDash: [CGFloat] = selectionDashPattern.map { $0 / zoom }
+        for node in nodes {
+            let rect = node.rect.cgRect
+            guard visible.intersects(rect) else { continue }
+            let colors = theme.nodeColors(for: node.nodeColor, customHex: node.customColorHex, isNote: node.effectiveShape == .note)
+            let appearance = MermaidAppearance(style: node.style)
+            let effectiveFill = appearance.color("fill") ?? colors.fill
+            let nodeText = appearance.color("color") ?? (node.customColorHex != nil ? theme.contrastingText(on: effectiveFill) : theme.nodeText)
+            drawShape(for: node, fill: effectiveFill, stroke: appearance.color("stroke") ?? colors.stroke,
+                      lineWidth: appearance.width ?? 1, shadow: theme.nodeShadow, dash: appearance.dash ?? [])
+            if selection.contains(node.id), node.id != hiddenTextNodeID {
+                let outline = nodeOutline(for: node, expansion: 2.5 / zoom)
+                theme.selection.setStroke()
+                outline.lineJoinStyle = .round
+                outline.lineCapStyle = .round
+                outline.lineWidth = max(1, selectionWidth)
+                outline.setLineDash(selectionDash, count: selectionDash.count, phase: selectionPhase)
+                outline.stroke()
+            }
+
+            guard node.id != hiddenTextNodeID, !node.text.isEmpty else { continue }
+            let inset = node.effectiveShape.labelArea(in: rect).insetBy(dx: textInset, dy: TextMeasurer.insetY)
+            guard inset.width > 1, inset.height > 1 else { continue }
+            let style = node.textStyle
+            let block = cache?.block(for: node, width: inset.width, color: nodeText)
+                ?? TextLayout.Block(node.text, width: inset.width, font: style.font(),
+                                    alignment: style.alignment, color: nodeText)
+            let topAligned = node.effectiveShape.alignsLabelToTop
+            let shapeOutline = shapePaths(node.effectiveShape, in: rect).outline
+            let clipToOutline = !shapeOutline.isEmpty
+            if clipToOutline, let context = NSGraphicsContext.current {
+                context.saveGraphicsState()
+                context.cgContext.addPath(shapeOutline)
+                context.cgContext.clip()
+            }
+            if selectableText {
+                // AppKit serializes the character runs for correct PDF text extraction.
+                drawText(node.text, in: inset, font: style.font(), color: nodeText,
+                         alignment: block.resolvedAlignment(topAligned: topAligned), topAligned: topAligned)
+            } else {
+                block.draw(in: inset, topAligned: topAligned)
+            }
+            if clipToOutline, let context = NSGraphicsContext.current {
+                context.restoreGraphicsState()
+            }
+        }
+    }
+
+    public struct SpeechBubbleGeometry {
+        public let rect: CGRect
+        public let cornerRadius: CGFloat
+        public let tailLeft: CGFloat
+        public let tailRight: CGFloat
+        public let tailTip: CGPoint
+        public var hasTail: Bool { tailRight > tailLeft }
+    }
+
+    public static func speechBubbleGeometry(in rect: CGRect, expansion: CGFloat = 0) -> SpeechBubbleGeometry {
+        let radius = min(10 + expansion, rect.height / 2, rect.width / 2)
+        let availableBottom = rect.width - radius * 2
+        guard availableBottom >= 10 else {
+            return SpeechBubbleGeometry(rect: rect, cornerRadius: radius, tailLeft: 0, tailRight: 0, tailTip: .zero)
+        }
+        let tailWidth = min(11, availableBottom * 0.35)
+        let tailLeft = rect.minX + radius + min(8, (availableBottom - tailWidth) * 0.25)
+        let tailRight = tailLeft + tailWidth
+        let tailHeight = 7 + expansion * 0.5
+        let tailTip = CGPoint(x: tailLeft - 2.5, y: rect.maxY + tailHeight)
+        return SpeechBubbleGeometry(
+            rect: rect, cornerRadius: radius, tailLeft: tailLeft, tailRight: tailRight, tailTip: tailTip
+        )
+    }
+
+    public static func speechBubblePath(in rect: CGRect, expansion: CGFloat = 0) -> NSBezierPath {
+        let bubble = speechBubbleGeometry(in: rect, expansion: expansion)
+        let r = bubble.cornerRadius
+        let k = r * 0.5522847498
+        let path = NSBezierPath()
+        path.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        path.line(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        path.curve(
+            to: CGPoint(x: rect.maxX, y: rect.minY + r),
+            controlPoint1: CGPoint(x: rect.maxX - r + k, y: rect.minY),
+            controlPoint2: CGPoint(x: rect.maxX, y: rect.minY + r - k)
+        )
+        path.line(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
+        path.curve(
+            to: CGPoint(x: rect.maxX - r, y: rect.maxY),
+            controlPoint1: CGPoint(x: rect.maxX, y: rect.maxY - r + k),
+            controlPoint2: CGPoint(x: rect.maxX - r + k, y: rect.maxY)
+        )
+        if bubble.hasTail {
+            path.line(to: CGPoint(x: bubble.tailRight, y: rect.maxY))
+            path.line(to: bubble.tailTip)
+            path.line(to: CGPoint(x: bubble.tailLeft, y: rect.maxY))
+        }
+        path.line(to: CGPoint(x: rect.minX + r, y: rect.maxY))
+        path.curve(
+            to: CGPoint(x: rect.minX, y: rect.maxY - r),
+            controlPoint1: CGPoint(x: rect.minX + r - k, y: rect.maxY),
+            controlPoint2: CGPoint(x: rect.minX, y: rect.maxY - r + k)
+        )
+        path.line(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        path.curve(
+            to: CGPoint(x: rect.minX + r, y: rect.minY),
+            controlPoint1: CGPoint(x: rect.minX, y: rect.minY + r - k),
+            controlPoint2: CGPoint(x: rect.minX + r - k, y: rect.minY)
+        )
+        path.close()
+        return path
+    }
+
+    public static func nodeOutline(for node: Node, expansion: CGFloat = 0) -> NSBezierPath {
+        let rect = node.rect.cgRect.insetBy(dx: -expansion, dy: -expansion)
+        if node.effectiveShape == .note { return speechBubblePath(in: rect, expansion: expansion) }
+        if node.effectiveShape == .roundRect {
+            let base = ShapeGeometry.roundRectCornerRadius(in: node.rect.cgRect)
+            let radius = min(base + expansion, rect.height / 2, rect.width / 2)
+            return NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        }
+        let path = ShapeGeometry.make(node.effectiveShape, in: rect).outline
+        return path.isEmpty ? NSBezierPath(rect: rect) : NSBezierPath(cgPath: path)
+    }
+
+    public static func shapePaths(_ shape: NodeShape, in rect: CGRect) -> (outline: CGPath, details: CGPath) {
+        let geometry = ShapeGeometry.make(shape, in: rect)
+        return (geometry.outline, geometry.details)
+    }
+
+    public static func drawShape(
+        for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1,
+        shadow: NSColor? = nil, dash: [CGFloat] = []
+    ) {
+        let shape = node.effectiveShape
+        let geometry = ShapeGeometry.make(shape, in: node.rect.cgRect)
+        stroke.setStroke()
+        if !geometry.outline.isEmpty {
+            let outline = NSBezierPath(cgPath: geometry.outline)
+            if shape.drawsFill {
+                if let shadow, let context = NSGraphicsContext.current {
+                    context.saveGraphicsState()
+                    let drop = NSShadow()
+                    drop.shadowColor = shadow
+                    drop.shadowOffset = NSSize(width: 0, height: -1.5)
+                    drop.shadowBlurRadius = 4
+                    drop.set()
+                    fill.setFill()
+                    outline.fill()
+                    context.restoreGraphicsState()
+                } else {
+                    fill.setFill()
+                    outline.fill()
+                }
+            }
+            outline.lineWidth = lineWidth
+            outline.setLineDash(dash, count: dash.count, phase: 0)
+            outline.lineJoinStyle = .round
+            outline.stroke()
+        }
+        if !geometry.details.isEmpty {
+            let details = NSBezierPath(cgPath: geometry.details)
+            details.lineWidth = lineWidth
+            details.lineJoinStyle = .round
+            details.lineCapStyle = .round
+            details.stroke()
+        }
+    }
+
+    public static func contains(_ point: CGPoint, in node: Node, tolerance: CGFloat) -> Bool {
+        let rect = node.rect.cgRect
+        guard rect.insetBy(dx: -tolerance, dy: -tolerance).contains(point) else { return false }
+        let shape = node.effectiveShape
+        if shape.isContainer {
+            let geometry = ShapeGeometry.make(shape, in: rect)
+            return !rect.insetBy(dx: 2 * tolerance, dy: 2 * tolerance).contains(point)
+                || shape.labelArea(in: rect).contains(point) && shape != .container
+                || (!geometry.details.isEmpty &&
+                    geometry.details.copy(strokingWithWidth: 2 * tolerance, lineCap: .round,
+                                          lineJoin: .round, miterLimit: 1).contains(point))
+        }
+        guard shape.isExtended else { return rect.contains(point) }
+        let outline = ShapeGeometry.make(shape, in: rect).outline
+        return outline.isEmpty ? rect.contains(point) : outline.contains(point)
+    }
+
+    // MARK: 文本
+
+    public static func drawText(
+        _ text: String,
+        in rect: CGRect,
+        font: NSFont,
+        color: NSColor,
+        alignment: NSTextAlignment,
+        topAligned: Bool = false
+    ) {
+        var attributes = TextMeasurer.attributes(font: font, alignment: alignment)
+        attributes[.foregroundColor] = color
+        let string = NSAttributedString(string: text, attributes: attributes)
+        let measured = string.boundingRect(
+            with: CGSize(width: rect.width, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin]
+        )
+        let height = min(measured.height, rect.height)
+        let target = CGRect(
+            x: rect.minX,
+            y: topAligned ? rect.minY : rect.midY - height / 2,
+            width: rect.width,
+            height: height
+        )
+        string.draw(with: target, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+}

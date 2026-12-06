@@ -1,0 +1,154 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://flowrr.app/schema/flowdoc-1.json",
+  "title": "Flowrr document (flowdoc v1)",
+  "description": "document.json inside a .flowdoc package. Unknown members are allowed and MUST be preserved on write (forward compatibility).",
+  "type": "object",
+  "required": ["version", "id", "themeId", "graph"],
+  "properties": {
+    "version": { "const": 1 },
+    "id": { "type": "string", "format": "uuid" },
+    "meta": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "additionalProperties": true
+    },
+    "themeId": { "enum": ["mono", "paper", "contrast"] },
+    "layout": {
+      "type": "object",
+      "properties": {
+        "engine": { "enum": ["manual", "layered", "tree"] },
+        "direction": { "enum": ["TB", "LR"] },
+        "spacing": { "type": "number", "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": true
+    },
+    "graph": { "$ref": "#/$defs/graph" },
+    "presentation": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/presentation" }]
+    },
+    "import": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/import" }]
+    },
+    "ext": { "type": "object" }
+  },
+  "$defs": {
+    "graph": {
+      "type": "object",
+      "required": ["nodes", "edges", "groups"],
+      "properties": {
+        "nodes": { "type": "array", "items": { "$ref": "#/$defs/node" } },
+        "edges": { "type": "array", "items": { "$ref": "#/$defs/edge" } },
+        "groups": { "type": "array", "items": { "$ref": "#/$defs/group" } }
+      },
+      "additionalProperties": true
+    },
+    "node": {
+      "type": "object",
+      "required": ["id", "type", "text", "pos", "size"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^n[1-9][0-9]*$" },
+        "type": { "enum": ["process", "decision", "actor", "system", "note"] },
+        "shape": { "enum": ["roundRect", "rect", "diamond", "ellipse", "stadium", "note"] },
+        "text": { "type": "string" },
+        "pos": { "$ref": "#/$defs/point" },
+        "size": { "$ref": "#/$defs/size" },
+        "widthMode": { "enum": ["auto", "fixed", "minmax"] },
+        "parent": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^g[1-9][0-9]*$" }] },
+        "pinned": { "type": "boolean" },
+        "style": { "type": "object" },
+        "meta": { "type": "object" }
+      },
+      "additionalProperties": true
+    },
+    "edge": {
+      "type": "object",
+      "required": ["id", "from", "to"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^e[1-9][0-9]*$" },
+        "from": { "$ref": "#/$defs/endpoint" },
+        "to": { "$ref": "#/$defs/endpoint" },
+        "label": { "type": "string" },
+        "kind": { "enum": ["straight", "orthogonal"] },
+        "arrow": { "enum": ["end", "both", "none"] },
+        "style": { "type": "object" }
+      },
+      "additionalProperties": true
+    },
+    "endpoint": {
+      "type": "object",
+      "required": ["node"],
+      "properties": {
+        "node": { "type": "string", "pattern": "^n[1-9][0-9]*$" },
+        "port": { "enum": ["n", "s", "e", "w", "auto"] }
+      },
+      "additionalProperties": true
+    },
+    "group": {
+      "type": "object",
+      "required": ["id", "kind", "children"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^g[1-9][0-9]*$" },
+        "kind": { "enum": ["group", "lane", "frame"] },
+        "title": { "type": "string" },
+        "children": { "type": "array", "items": { "type": "string" } },
+        "bounds": { "$ref": "#/$defs/rect" }
+      },
+      "additionalProperties": true
+    },
+    "point": {
+      "type": "object",
+      "required": ["x", "y"],
+      "properties": {
+        "x": { "type": "number", "multipleOf": 0.5 },
+        "y": { "type": "number", "multipleOf": 0.5 }
+      },
+      "additionalProperties": false
+    },
+    "size": {
+      "type": "object",
+      "required": ["w", "h"],
+      "properties": {
+        "w": { "type": "number", "multipleOf": 0.5, "exclusiveMinimum": 0 },
+        "h": { "type": "number", "multipleOf": 0.5, "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "rect": {
+      "type": "object",
+      "required": ["x", "y", "w", "h"],
+      "properties": {
+        "x": { "type": "number", "multipleOf": 0.5 },
+        "y": { "type": "number", "multipleOf": 0.5 },
+        "w": { "type": "number", "multipleOf": 0.5, "exclusiveMinimum": 0 },
+        "h": { "type": "number", "multipleOf": 0.5, "exclusiveMinimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "presentation": {
+      "type": "object",
+      "properties": {
+        "order": { "type": "array", "items": { "type": "string" } },
+        "notes": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": true
+    },
+    "import": {
+      "type": "object",
+      "required": ["format"],
+      "properties": {
+        "format": { "type": "string" },
+        "sourceName": { "type": "string" },
+        "asset": { "type": "string", "pattern": "^assets/" }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true
+}
