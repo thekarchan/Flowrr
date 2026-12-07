@@ -8,7 +8,6 @@ public enum FlowrrLanguage: String, CaseIterable, Sendable {
 
     public static let preferenceKey = "appLanguage"
     public static let didChangeNotification = Notification.Name("app.flowrr.languageDidChange")
-    public static let preferenceAtLaunch = configured(in: .standard)
     public static var current: FlowrrLanguage { configured(in: .standard).resolved }
 
     public static func configured(in defaults: UserDefaults) -> FlowrrLanguage {

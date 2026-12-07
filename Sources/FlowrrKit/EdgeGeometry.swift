@@ -117,10 +117,7 @@ public enum EdgeGeometry {
         end: inout CGPoint, toPort: Port, target: Node,
         tolerance: CGFloat = 10
     ) {
-        let horizontal: Set<Port> = [.e, .w]
-        let vertical: Set<Port> = [.n, .s]
-
-        if horizontal.contains(fromPort), horizontal.contains(toPort) {
+        if (fromPort == .e || fromPort == .w) && (toPort == .e || toPort == .w) {
             let delta = abs(start.y - end.y)
             guard delta > 0.01, delta <= tolerance else { return }
             let fromRange = flatEdgeRange(for: source, port: fromPort)
@@ -139,7 +136,7 @@ public enum EdgeGeometry {
             case (nil, nil):
                 break
             }
-        } else if vertical.contains(fromPort), vertical.contains(toPort) {
+        } else if (fromPort == .n || fromPort == .s) && (toPort == .n || toPort == .s) {
             let delta = abs(start.x - end.x)
             guard delta > 0.01, delta <= tolerance else { return }
             let fromRange = flatEdgeRange(for: source, port: fromPort)
@@ -222,9 +219,8 @@ public enum EdgeGeometry {
     ) -> [CGPoint] {
         guard kind == .orthogonal else { return [start, end] }
         let preferVertical = abs(end.y - start.y) >= abs(end.x - start.x)
-        let vertical: Set<Port> = [.n, .s]
-        let startVertical = fromPort == .auto ? preferVertical : vertical.contains(fromPort)
-        let endVertical = toPort == .auto ? preferVertical : vertical.contains(toPort)
+        let startVertical = fromPort == .auto ? preferVertical : (fromPort == .n || fromPort == .s)
+        let endVertical = toPort == .auto ? preferVertical : (toPort == .n || toPort == .s)
 
         if startVertical && endVertical {
             if abs(start.x - end.x) < 0.01 { return [start, end] }

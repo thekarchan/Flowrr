@@ -128,12 +128,41 @@ public enum MermaidExporter {
     }
 
     static func escape(_ text: String) -> String {
-        text
-            .replacingOccurrences(of: "#", with: "#35;")
-            .replacingOccurrences(of: "<", with: "#60;")
-            .replacingOccurrences(of: ">", with: "#62;")
-            .replacingOccurrences(of: "\"", with: "#quot;")
-            .replacingOccurrences(of: "\n", with: "<br/>")
-            .replacingOccurrences(of: "|", with: "#124;")
+        var needsEscape = false
+        var copy = text
+        copy.withUTF8 { utf8 in
+            for b in utf8 {
+                if b == 0x23 || b == 0x3C || b == 0x3E || b == 0x22 || b == 0x0A || b == 0x7C {
+                    needsEscape = true
+                    break
+                }
+            }
+        }
+        if !needsEscape { return text }
+        var out: [UInt8] = []
+        out.reserveCapacity(text.utf8.count + 16)
+        copy.withUTF8 { utf8 in
+            var cleanStart = 0
+            for i in 0..<utf8.count {
+                let b = utf8[i]
+                let replacement: StaticString?
+                switch b {
+                case 0x23: replacement = "#35;"
+                case 0x3C: replacement = "#60;"
+                case 0x3E: replacement = "#62;"
+                case 0x22: replacement = "#quot;"
+                case 0x0A: replacement = "<br/>"
+                case 0x7C: replacement = "#124;"
+                default: replacement = nil
+                }
+                if let replacement {
+                    if i > cleanStart { out.append(contentsOf: utf8[cleanStart..<i]) }
+                    replacement.withUTF8Buffer { out.append(contentsOf: $0) }
+                    cleanStart = i &+ 1
+                }
+            }
+            if cleanStart < utf8.count { out.append(contentsOf: utf8[cleanStart..<utf8.count]) }
+        }
+        return String(decoding: out, as: UTF8.self)
     }
 }

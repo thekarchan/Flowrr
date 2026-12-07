@@ -2,7 +2,6 @@ import AppKit
 
 /// 纯绘制：不依赖 NSView，可在任意 NSGraphicsContext 里跑（后续 PDF 导出复用）。
 public enum Renderer {
-    public static let nodeFontSize: CGFloat = 13
     public static let labelFontSize: CGFloat = 11
     public static let cornerRadius: CGFloat = 8
     public static let textInset: CGFloat = 10
@@ -39,7 +38,7 @@ public enum Renderer {
             let key = TextKey(text: node.text, width: width, color: color, style: style)
             if let block = blocks[key] { return block }
             let block = TextLayout.Block(node.text, width: width, font: style.font(), alignment: style.alignment, color: color)
-            if blocks.count >= 512 { blocks.removeAll(keepingCapacity: true) }
+            if blocks.count >= 4096 { blocks.removeAll(keepingCapacity: true) }
             blocks[key] = block
             return block
         }
@@ -54,7 +53,7 @@ public enum Renderer {
             if let cached = edgeLayouts[edge.id], cached.key == key { return cached.layout }
 
             let layout = Renderer.makeEdgeLayout(edge, from: source, to: target)
-            if edgeLayouts.count >= 1024, edgeLayouts[edge.id] == nil {
+            if edgeLayouts.count >= 8192, edgeLayouts[edge.id] == nil {
                 edgeLayouts.removeAll(keepingCapacity: true)
             }
             edgeLayouts[edge.id] = (key, layout)
@@ -65,7 +64,7 @@ public enum Renderer {
             let key = LabelKey(text: text, color: color)
             if let label = labels[key] { return label }
             let label = Renderer.makeLabelLayout(text, color: color)
-            if labels.count >= 512 { labels.removeAll(keepingCapacity: true) }
+            if labels.count >= 4096 { labels.removeAll(keepingCapacity: true) }
             labels[key] = label
             return label
         }
@@ -131,10 +130,12 @@ public enum Renderer {
         let visible = viewport.insetBy(dx: -18, dy: -18)
         let selectionWidth = 1.5 / transform.zoom
         let selectionPhase = selectionDashPhase(distance: flowDistance, zoom: transform.zoom)
+        let nodesByID: [String: Node]? = (!document.graph.groups.isEmpty || !document.graph.edges.isEmpty)
+            ? document.graph.nodesByID : nil
         drawGroups(document.graph, theme: theme, visible: visible, selection: selection,
                    selectionWidth: selectionWidth, selectionPhase: selectionPhase,
                    hiddenTitleGroupID: hiddenTitleGroupID, zoom: transform.zoom)
-        drawEdges(document.graph, theme: theme, visible: visible, cache: cache,
+        drawEdges(document.graph, nodesByID: nodesByID ?? [:], theme: theme, visible: visible, cache: cache,
                   selection: selection, selectionWidth: selectionWidth, selectionPhase: selectionPhase,
                   hiddenLabelEdgeID: hiddenLabelEdgeID,
                   flowBranches: flowBranches, flowDistance: flowDistance, zoom: transform.zoom)
@@ -224,13 +225,12 @@ public enum Renderer {
     }
 
     private static func drawEdges(
-        _ graph: Graph, theme: Theme, visible: CGRect, cache: Cache?, selection: Set<String>,
+        _ graph: Graph, nodesByID nodes: [String: Node], theme: Theme, visible: CGRect, cache: Cache?, selection: Set<String>,
         selectionWidth: CGFloat, selectionPhase: CGFloat,
         hiddenLabelEdgeID: String?,
         flowBranches: [String: FlowTrace.Branch], flowDistance: CGFloat, zoom: CGFloat
     ) {
         guard !graph.edges.isEmpty else { return }
-        let nodes = graph.nodesByID
         var branchColors: [FlowTrace.Branch: NSColor] = [:]
         let flowDash: [CGFloat] = [7 / zoom, 5 / zoom]
         let flowPhase = -flowDistance.truncatingRemainder(dividingBy: 12) / zoom
@@ -457,8 +457,10 @@ public enum Renderer {
             let appearance = MermaidAppearance(style: node.style)
             let effectiveFill = appearance.color("fill") ?? colors.fill
             let nodeText = appearance.color("color") ?? (node.customColorHex != nil ? theme.contrastingText(on: effectiveFill) : theme.nodeText)
-            drawShape(for: node, fill: effectiveFill, stroke: appearance.color("stroke") ?? colors.stroke,
-                      lineWidth: appearance.width ?? 1, shadow: theme.nodeShadow, dash: appearance.dash ?? [])
+            let shapeOutline = drawShapeReturningOutline(
+                for: node, fill: effectiveFill, stroke: appearance.color("stroke") ?? colors.stroke,
+                lineWidth: appearance.width ?? 1, shadow: theme.nodeShadow, dash: appearance.dash ?? []
+            )
             if selection.contains(node.id), node.id != hiddenTextNodeID {
                 let outline = nodeOutline(for: node, expansion: 2.5 / zoom)
                 theme.selection.setStroke()
@@ -477,7 +479,6 @@ public enum Renderer {
                 ?? TextLayout.Block(node.text, width: inset.width, font: style.font(),
                                     alignment: style.alignment, color: nodeText)
             let topAligned = node.effectiveShape.alignsLabelToTop
-            let shapeOutline = shapePaths(node.effectiveShape, in: rect).outline
             let clipToOutline = !shapeOutline.isEmpty
             if clipToOutline, let context = NSGraphicsContext.current {
                 context.saveGraphicsState()
@@ -582,6 +583,13 @@ public enum Renderer {
         for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1,
         shadow: NSColor? = nil, dash: [CGFloat] = []
     ) {
+        _ = drawShapeReturningOutline(for: node, fill: fill, stroke: stroke, lineWidth: lineWidth, shadow: shadow, dash: dash)
+    }
+
+    private static func drawShapeReturningOutline(
+        for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1,
+        shadow: NSColor? = nil, dash: [CGFloat] = []
+    ) -> CGPath {
         let shape = node.effectiveShape
         let geometry = ShapeGeometry.make(shape, in: node.rect.cgRect)
         stroke.setStroke()
@@ -615,6 +623,7 @@ public enum Renderer {
             details.lineCapStyle = .round
             details.stroke()
         }
+        return geometry.outline
     }
 
     public static func contains(_ point: CGPoint, in node: Node, tolerance: CGFloat) -> Bool {

@@ -33,8 +33,6 @@ public struct Size2: Codable, Equatable, Hashable {
         self.h = h
     }
 
-    public var cgSize: CGSize { CGSize(width: w, height: h) }
-
     public func quantized(_ step: Double = 0.5) -> Size2 {
         Size2(w: (w / step).rounded() * step, h: (h / step).rounded() * step)
     }

@@ -120,22 +120,10 @@ struct FloatingActionBar: View {
         // 2. 字形（粗体 / 斜体）
         HStack(spacing: 2) {
             iconButton("bold", help: L("text.style.face.bold"), active: allBold) {
-                updateTextStyle(ids: ids) { style in
-                    if allBold {
-                        style.face = style.face.isItalic ? .italic : .regular
-                    } else {
-                        style.face = style.face.isItalic ? .boldItalic : .bold
-                    }
-                }
+                updateTextStyle(ids: ids) { $0.face = allBold ? ($0.face.isItalic ? .italic : .regular) : ($0.face.isItalic ? .boldItalic : .bold) }
             }
             iconButton("italic", help: L("text.style.face.italic"), active: allItalic) {
-                updateTextStyle(ids: ids) { style in
-                    if allItalic {
-                        style.face = style.face.isBold ? .bold : .regular
-                    } else {
-                        style.face = style.face.isBold ? .boldItalic : .italic
-                    }
-                }
+                updateTextStyle(ids: ids) { $0.face = allItalic ? ($0.face.isBold ? .bold : .regular) : ($0.face.isBold ? .boldItalic : .italic) }
             }
         }
 
@@ -143,37 +131,34 @@ struct FloatingActionBar: View {
 
         // 3. 排版对齐（左 / 居中 / 右）
         HStack(spacing: 2) {
-            iconButton("text.alignleft", help: L("text.style.alignment.left"), active: sharedAlignment == .left) {
-                updateTextStyle(ids: ids) { $0.alignment = sharedAlignment == .left ? .automatic : .left }
-            }
-            iconButton("text.aligncenter", help: L("text.style.alignment.center"), active: sharedAlignment == .center) {
-                updateTextStyle(ids: ids) { $0.alignment = sharedAlignment == .center ? .automatic : .center }
-            }
-            iconButton("text.alignright", help: L("text.style.alignment.right"), active: sharedAlignment == .right) {
-                updateTextStyle(ids: ids) { $0.alignment = sharedAlignment == .right ? .automatic : .right }
+            let alignments: [(NodeTextStyle.Alignment, String, String)] = [
+                (.left, "text.alignleft", "text.style.alignment.left"),
+                (.center, "text.aligncenter", "text.style.alignment.center"),
+                (.right, "text.alignright", "text.style.alignment.right")
+            ]
+            ForEach(alignments, id: \.0) { alignment, symbol, key in
+                iconButton(symbol, help: L(key), active: sharedAlignment == alignment) {
+                    updateTextStyle(ids: ids) { $0.alignment = sharedAlignment == alignment ? .automatic : alignment }
+                }
             }
         }
 
         if !isEditingText {
-            barDivider
+            selectionActionButtons(canGroup: nodes.count >= 2)
+        }
+    }
 
-            HStack(spacing: 2) {
-                iconButton("plus.square.on.square", help: L("复制所选")) {
-                    onCanvasIntent(.duplicate)
-                }
-                if nodes.count >= 2 {
-                    iconButton("rectangle.3.group", help: L("新建分组")) {
-                        onCanvasIntent(.group(.group))
-                    }
-                }
-            }
-
-            barDivider
-
-            iconButton("trash", help: L("删除所选"), destructive: true) {
-                onCanvasIntent(.deleteSelection)
+    @ViewBuilder
+    private func selectionActionButtons(canGroup: Bool) -> some View {
+        barDivider
+        HStack(spacing: 2) {
+            iconButton("plus.square.on.square", help: L("复制所选")) { onCanvasIntent(.duplicate) }
+            if canGroup {
+                iconButton("rectangle.3.group", help: L("新建分组")) { onCanvasIntent(.group(.group)) }
             }
         }
+        barDivider
+        iconButton("trash", help: L("删除所选"), destructive: true) { onCanvasIntent(.deleteSelection) }
     }
 
     private func updateTextStyle(ids: Set<String>, _ update: (inout NodeTextStyle) -> Void) {
@@ -236,26 +221,7 @@ struct FloatingActionBar: View {
             shapeButton(.note, symbol: "bubble.left", help: L("注释"), nodes: nodes)
         }
 
-        barDivider
-
-        // 3. 操作
-        HStack(spacing: 2) {
-            iconButton("plus.square.on.square", help: L("复制所选")) {
-                onCanvasIntent(.duplicate)
-            }
-            if nodes.count >= 2 {
-                iconButton("rectangle.3.group", help: L("新建分组")) {
-                    onCanvasIntent(.group(.group))
-                }
-            }
-        }
-
-        barDivider
-
-        // 4. 删除
-        iconButton("trash", help: L("删除所选"), destructive: true) {
-            onCanvasIntent(.deleteSelection)
-        }
+        selectionActionButtons(canGroup: nodes.count >= 2)
     }
 
     private func customColorButton(ids: Set<String>, sharedCustomHex: String?, fallback: NSColor) -> some View {

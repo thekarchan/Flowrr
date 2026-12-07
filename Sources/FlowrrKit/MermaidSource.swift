@@ -145,7 +145,22 @@ public struct MermaidSource {
                                                "style", "classDef", "class", "linkStyle", "click"]
 
     static func validIdentifier(_ id: String) -> Bool {
-        !reserved.contains(id) && identifier.firstMatch(in: id, range: NSRange(location: 0, length: id.utf16.count))?.range.length == id.utf16.count
+        guard !id.isEmpty, !reserved.contains(id) else { return false }
+        var prevHyphen = true
+        for scalar in id.unicodeScalars {
+            let v = scalar.value
+            if (v >= 0x61 && v <= 0x7A) || (v >= 0x41 && v <= 0x5A) || (v >= 0x30 && v <= 0x39) || v == 0x5F {
+                prevHyphen = false
+            } else if v == 0x2D { // '-'
+                if prevHyphen { return false }
+                prevHyphen = true
+            } else if v >= 0x80 && (CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar)) {
+                prevHyphen = false
+            } else {
+                return false
+            }
+        }
+        return !prevHyphen
     }
 
     private final class Parser {
@@ -314,27 +329,38 @@ public struct MermaidSource {
             }
             cursor.position = start
 
-            for (regex, isCurve) in [(MermaidSource.linkStyle, false), (MermaidSource.curveStyle, true)] {
-                if let match = regex.firstMatch(in: trimmed, range: NSRange(location: 0, length: trimmed.utf16.count)) {
-                    let value = (trimmed as NSString).substring(with: match.range(at: isCurve ? 1 : 2))
-                    let index = isCurve ? nil : Int((trimmed as NSString).substring(with: match.range(at: 1)))
-                    let ornament: EdgeOrnament = isCurve ? .curve : value.contains("6 4") ? .dashed : value.contains("1 4") ? .dotted : .block
+            if trimmed.hasPrefix("linkStyle ") {
+                if let match = MermaidSource.linkStyle.firstMatch(in: trimmed, range: NSRange(location: 0, length: trimmed.utf16.count)) {
+                    let value = (trimmed as NSString).substring(with: match.range(at: 2))
+                    let index = Int((trimmed as NSString).substring(with: match.range(at: 1)))
+                    let ornament: EdgeOrnament = value.contains("6 4") ? .dashed : value.contains("1 4") ? .dotted : .block
                     let range = NSRange(location: start, length: remaining.utf16.count)
-                    edgeStyles.append((index, isCurve ? value : nil, ornament, line, line.absolute(range)))
-                    add(.style, NSRange(location: start, length: isCurve ? value.utf16.count + 2 : 9), line)
-                    if !isCurve {
-                        let attribute = (value as NSString).range(of: ":")
-                        let location = start + match.range(at: 2).location
-                        add(.attribute, NSRange(location: location, length: attribute.location), line)
-                        add(.value, NSRange(location: location + NSMaxRange(attribute), length: value.utf16.count - NSMaxRange(attribute)), line)
-                    }
+                    edgeStyles.append((index, nil, ornament, line, line.absolute(range)))
+                    add(.style, NSRange(location: start, length: 9), line)
+                    let attribute = (value as NSString).range(of: ":")
+                    let location = start + match.range(at: 2).location
+                    add(.attribute, NSRange(location: location, length: attribute.location), line)
+                    add(.value, NSRange(location: location + NSMaxRange(attribute), length: value.utf16.count - NSMaxRange(attribute)), line)
+                    return
+                }
+            } else if trimmed.hasSuffix("}"), trimmed.contains("@{") {
+                if let match = MermaidSource.curveStyle.firstMatch(in: trimmed, range: NSRange(location: 0, length: trimmed.utf16.count)) {
+                    let value = (trimmed as NSString).substring(with: match.range(at: 1))
+                    let range = NSRange(location: start, length: remaining.utf16.count)
+                    edgeStyles.append((nil, value, .curve, line, line.absolute(range)))
+                    add(.style, NSRange(location: start, length: value.utf16.count + 2), line)
                     return
                 }
             }
-            if try styleStatement(trimmed, line, at: start) { return }
-            let firstWord = trimmed.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-            if MermaidSource.reserved.contains(firstWord) {
-                throw issue(line, start, "Unsupported or incomplete statement ‘%@’.", firstWord)
+            if trimmed.hasPrefix("style ") || trimmed.hasPrefix("classDef ") || trimmed.hasPrefix("class ") || trimmed.hasPrefix("linkStyle ") {
+                if try styleStatement(trimmed, line, at: start) { return }
+            }
+            if let first = trimmed.utf8.first,
+               first == 0x65 || first == 0x73 || first == 0x66 || first == 0x67 || first == 0x64 || first == 0x63 || first == 0x6C {
+                let firstWord = trimmed.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
+                if MermaidSource.reserved.contains(firstWord) {
+                    throw issue(line, start, "Unsupported or incomplete statement ‘%@’.", firstWord)
+                }
             }
 
             var objects: [Object] = []
@@ -350,40 +376,52 @@ public struct MermaidSource {
                 }
                 let arrowStart = cursor.position
                 var edgeID = ""
-                if let id = cursor.match(MermaidSource.identifier), cursor.take("@") != nil {
-                    edgeID = cursor.text.substring(with: id.range)
+                if let idRange = cursor.scanIdentifier(), cursor.take("@") != nil {
+                    edgeID = cursor.text.substring(with: idRange)
                     guard MermaidSource.validIdentifier(edgeID), explicitEdges[edgeID] == nil else {
                         throw issue(line, arrowStart, "Duplicate or invalid edge ID ‘%@’.", edgeID)
                     }
-                    add(.identifier, id.range, line)
+                    add(.identifier, idRange, line)
                 } else { cursor.position = arrowStart }
-                guard let arrow = cursor.match(MermaidSource.connector) else {
+                let arrowRange: NSRange
+                let operation: String
+                let labelRange: NSRange?
+                let isDottedTextLabel: Bool
+                if let fast = cursor.scanSimpleConnector() {
+                    arrowRange = fast.range
+                    operation = fast.operation
+                    labelRange = fast.labelRange
+                    isDottedTextLabel = false
+                } else if let arrow = cursor.match(MermaidSource.connector) {
+                    arrowRange = arrow.range
+                    operation = arrow.range(at: 1).location == NSNotFound ? "" : cursor.text.substring(with: arrow.range(at: 1))
+                    let idx = (2...4).first { arrow.range(at: $0).location != NSNotFound }
+                    labelRange = idx.map { arrow.range(at: $0) }
+                    isDottedTextLabel = idx == 4
+                } else {
                     throw issue(line, arrowStart, "Expected a supported connector or the end of the node definition.")
                 }
-                let labelIndex = (2...4).first { arrow.range(at: $0).location != NSNotFound }
-                if let labelIndex {
-                    let labelRange = arrow.range(at: labelIndex)
-                    add(.connector, NSRange(location: arrow.range.location, length: labelRange.location - arrow.range.location), line)
+                if let labelRange {
+                    add(.connector, NSRange(location: arrowRange.location, length: labelRange.location - arrowRange.location), line)
                     add(.label, labelRange, line)
-                    add(.connector, NSRange(location: NSMaxRange(labelRange), length: NSMaxRange(arrow.range) - NSMaxRange(labelRange)), line)
+                    add(.connector, NSRange(location: NSMaxRange(labelRange), length: NSMaxRange(arrowRange) - NSMaxRange(labelRange)), line)
                 } else {
-                    add(.connector, arrow.range, line)
+                    add(.connector, arrowRange, line)
                 }
-                let operation = arrow.range(at: 1).location == NSNotFound ? "" : cursor.text.substring(with: arrow.range(at: 1))
-                let label = labelIndex.map { decodeMermaidLabel(cursor.text.substring(with: arrow.range(at: $0))) }
-                let kind: ArrowStyle = operation.hasPrefix("<") ? .both : ["---", "===", "-.-"].contains(operation) ? .none : .end
+                let label = labelRange.map { decodeMermaidLabel(cursor.text.substring(with: $0)) }
+                let kind: ArrowStyle = operation.hasPrefix("<") ? .both : (operation == "---" || operation == "===" || operation == "-.-") ? .none : .end
                 cursor.skipSpaces()
                 let target = try readNode(&cursor, line)
                 guard target != source else { throw issue(line, arrowStart, "Self-loop edges are unsupported.") }
                 let index = graph.edges.count
                 var edge = Edge(id: edgeID, from: Endpoint(node: source), to: Endpoint(node: target), label: label, arrow: kind)
-                if operation.hasPrefix("-.") || labelIndex == 4 { edge.ornament = .dotted }
+                if operation.hasPrefix("-.") || isDottedTextLabel { edge.ornament = .dotted }
                 if operation.contains("=") { edge.ornament = .block }
                 if !edgeID.isEmpty { explicitEdges[edgeID] = index }
                 graph.edges.append(edge)
                 references.append(Reference(object: .edge(index),
-                                            range: line.absolute(NSRange(location: arrowStart, length: NSMaxRange(arrow.range) - arrowStart)),
-                                            definition: true, label: labelIndex.map { line.absolute(arrow.range(at: $0)) }))
+                                            range: line.absolute(NSRange(location: arrowStart, length: NSMaxRange(arrowRange) - arrowStart)),
+                                            definition: true, label: labelRange.map(line.absolute)))
                 objects += [.edge(index), .node(target)]
                 source = target
             }
@@ -504,14 +542,14 @@ public struct MermaidSource {
 
         private func readNode(_ cursor: inout Cursor, _ line: String.SourceLine) throws -> String {
             let start = cursor.position
-            guard let match = cursor.match(MermaidSource.identifier) else {
+            guard let idRange = cursor.scanIdentifier() else {
                 throw issue(line, start, "Expected a node ID.")
             }
-            let id = cursor.text.substring(with: match.range)
+            let id = cursor.text.substring(with: idRange)
             guard !MermaidSource.reserved.contains(id), groupIndices[id] == nil else {
                 throw issue(line, start, "‘%@’ cannot be used as a node ID here.", id)
             }
-            add(.identifier, match.range, line)
+            add(.identifier, idRange, line)
             var label: String?
             var labelRange: NSRange?
             var jsonLabel = false
@@ -519,7 +557,7 @@ public struct MermaidSource {
             var type = NodeType.process
             let afterID = cursor.position
             cursor.skipSpaces()
-            if let modern = cursor.match(MermaidSource.modernShape) {
+            if !cursor.end, cursor.peek() == 0x40, let modern = cursor.match(MermaidSource.modernShape) { // '@'
                 let name = cursor.text.substring(with: modern.range(at: 1))
                 guard let mapped = MermaidExporter.modernShapes.first(where: { $0.value == name })?.key else {
                     throw issue(line, modern.range(at: 1).location, "Unsupported node shape ‘%@’.", name)
@@ -534,7 +572,7 @@ public struct MermaidSource {
                 shape = mapped
                 add(.attribute, modern.range(at: 1), line)
                 add(.label, modern.range(at: 2), line)
-            } else {
+            } else if !cursor.end, let ch = cursor.peek(), ch == 0x5B || ch == 0x28 || ch == 0x7B { // '[', '(', '{'
                 for spec in MermaidImporter.nodeShapes {
                     guard let open = cursor.take(spec.open) else { continue }
                     add(.delimiter, open, line)
@@ -548,12 +586,12 @@ public struct MermaidSource {
             }
             if label == nil { cursor.position = afterID }
             let definitionEnd = cursor.position
-            if let suffix = cursor.take(":::") {
-                guard let name = cursor.match(MermaidSource.identifier) else { throw issue(line, cursor.position, "Expected a class name.") }
+            if !cursor.end, cursor.peek() == 0x3A, let suffix = cursor.take(":::") {
+                guard let nameRange = cursor.scanIdentifier() else { throw issue(line, cursor.position, "Expected a class name.") }
                 add(.style, suffix, line)
-                add(.identifier, name.range, line)
-                styling.append(Styling(targets: [id], appearance: nil, className: cursor.text.substring(with: name.range),
-                                       line: line, range: line.absolute(name.range), links: false, inline: true))
+                add(.identifier, nameRange, line)
+                styling.append(Styling(targets: [id], appearance: nil, className: cursor.text.substring(with: nameRange),
+                                       line: line, range: line.absolute(nameRange), links: false, inline: true))
             }
             let explicit = label != nil
             references.append(Reference(object: .node(id),
@@ -646,19 +684,132 @@ public struct MermaidSource {
         var position = 0
         var end: Bool { position >= text.length }
 
+        @inline(__always)
+        func peek() -> unichar? {
+            position < text.length ? text.character(at: position) : nil
+        }
+
         @discardableResult mutating func skipSpaces() -> Bool {
             let start = position
-            while !end, let scalar = UnicodeScalar(text.character(at: position)), CharacterSet.whitespaces.contains(scalar) {
-                position += 1
+            let length = text.length
+            while position < length {
+                let c = text.character(at: position)
+                if c == 0x20 || c == 0x09 {
+                    position &+= 1
+                } else if c >= 0x80, let scalar = UnicodeScalar(c), CharacterSet.whitespaces.contains(scalar) {
+                    position &+= 1
+                } else {
+                    break
+                }
             }
             return start != position
         }
 
         mutating func take(_ literal: String) -> NSRange? {
-            let range = NSRange(location: position, length: literal.utf16.count)
-            guard NSMaxRange(range) <= text.length, text.substring(with: range) == literal else { return nil }
-            position += range.length
+            let utf16 = literal.utf16
+            let len = utf16.count
+            guard position &+ len <= text.length else { return nil }
+            var i = 0
+            for unit in utf16 {
+                if text.character(at: position &+ i) != unit { return nil }
+                i &+= 1
+            }
+            let range = NSRange(location: position, length: len)
+            position &+= len
             return range
+        }
+
+        mutating func scanIdentifier() -> NSRange? {
+            let start = position
+            let length = text.length
+            var pos = start
+            var lastValidEnd = start
+            var prevHyphen = true
+            while pos < length {
+                let c = text.character(at: pos)
+                if (c >= 0x61 && c <= 0x7A) || (c >= 0x41 && c <= 0x5A) || (c >= 0x30 && c <= 0x39) || c == 0x5F {
+                    pos &+= 1
+                    lastValidEnd = pos
+                    prevHyphen = false
+                } else if c == 0x2D { // '-'
+                    if prevHyphen { break }
+                    pos &+= 1
+                    prevHyphen = true
+                } else if c >= 0x80 {
+                    // Handle non-ASCII letters/digits (including surrogate pairs)
+                    if (0xD800...0xDBFF).contains(c), pos &+ 1 < length {
+                        let low = text.character(at: pos &+ 1)
+                        if (0xDC00...0xDFFF).contains(low) {
+                            let val = 0x10000 + ((UInt32(c) - 0xD800) << 10) + (UInt32(low) - 0xDC00)
+                            if let scalar = UnicodeScalar(val),
+                               CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar) {
+                                pos &+= 2
+                                lastValidEnd = pos
+                                prevHyphen = false
+                                continue
+                            }
+                        }
+                        break
+                    } else if let scalar = UnicodeScalar(c),
+                              CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar) {
+                        pos &+= 1
+                        lastValidEnd = pos
+                        prevHyphen = false
+                    } else {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+            guard lastValidEnd > start else { return nil }
+            position = lastValidEnd
+            return NSRange(location: start, length: lastValidEnd - start)
+        }
+
+        mutating func scanSimpleConnector() -> (range: NSRange, operation: String, labelRange: NSRange?)? {
+            let start = position
+            let length = text.length
+            guard start &+ 3 <= length else { return nil }
+            let c0 = text.character(at: start)
+            let c1 = text.character(at: start &+ 1)
+            let c2 = text.character(at: start &+ 2)
+            let op: String
+            let opLen: Int
+            if c0 == 0x2D && c1 == 0x2D && c2 == 0x3E { // -->
+                op = "-->"; opLen = 3
+            } else if c0 == 0x3D && c1 == 0x3D && c2 == 0x3E { // ==>
+                op = "==>"; opLen = 3
+            } else if c0 == 0x2D && c1 == 0x2E && c2 == 0x2D && start &+ 4 <= length && text.character(at: start &+ 3) == 0x3E { // -.->
+                op = "-.->"; opLen = 4
+            } else if c0 == 0x3C && c1 == 0x2D && c2 == 0x2D && start &+ 4 <= length && text.character(at: start &+ 3) == 0x3E { // <-->
+                op = "<-->"; opLen = 4
+            } else if c0 == 0x3C && c1 == 0x3D && c2 == 0x3D && start &+ 4 <= length && text.character(at: start &+ 3) == 0x3E { // <==>
+                op = "<==>"; opLen = 4
+            } else if c0 == 0x2D && c1 == 0x2D && c2 == 0x2D { // ---
+                op = "---"; opLen = 3
+            } else if c0 == 0x3D && c1 == 0x3D && c2 == 0x3D { // ===
+                op = "==="; opLen = 3
+            } else if c0 == 0x2D && c1 == 0x2E && c2 == 0x2D { // -.-
+                op = "-.-"; opLen = 3
+            } else {
+                return nil
+            }
+            position = start &+ opLen
+            let afterOp = position
+            skipSpaces()
+            if position < length, text.character(at: position) == 0x7C { // '|'
+                let labelStart = position &+ 1
+                var scan = labelStart
+                while scan < length && text.character(at: scan) != 0x7C { scan &+= 1 }
+                if scan < length {
+                    position = scan &+ 1
+                    return (NSRange(location: start, length: position - start), op,
+                            NSRange(location: labelStart, length: scan - labelStart))
+                }
+            }
+            position = afterOp
+            return (NSRange(location: start, length: opLen), op, nil)
         }
 
         mutating func match(_ expression: NSRegularExpression) -> NSTextCheckingResult? {
@@ -702,6 +853,17 @@ extension String {
 
 private func decodeMermaidLabel(_ text: String, stripQuotes: Bool = true) -> String {
     let label = stripQuotes ? MermaidImporter.stripQuotes(text.trimmingCharacters(in: .whitespaces)) : text
+    var needsDecode = false
+    var copy = label
+    copy.withUTF8 { utf8 in
+        for b in utf8 {
+            if b == 0x23 || b == 0x3C { // '#' or '<'
+                needsDecode = true
+                break
+            }
+        }
+    }
+    if !needsDecode { return label }
     return label.replacingOccurrences(of: "#quot;", with: "\"")
         .replacingOccurrences(of: "#124;", with: "|")
         .replacingOccurrences(of: "<br/>", with: "\n")
@@ -717,8 +879,7 @@ public extension MermaidSource {
     func revising(_ original: String, to edited: String) throws -> MermaidSource {
         let before = original as NSString
         let after = edited as NSString
-        var start = 0
-        while start < min(before.length, after.length), before.character(at: start) == after.character(at: start) { start += 1 }
+        let start = before.commonPrefix(with: edited, options: .literal).utf16.count
         var end = before.length
         var newEnd = after.length
         while end > start, newEnd > start, before.character(at: end - 1) == after.character(at: newEnd - 1) {
@@ -745,7 +906,7 @@ public extension MermaidSource {
               let definition = local.references.first,
               definition.object == reference.object, definition.definition,
               NSMaxRange(definition.range) == header.utf16.count + whole.length,
-              let node = local.graph.nodes.first, let index = graph.indexOfNode[id],
+              let node = local.graph.nodes.first, let index = graph.nodes.firstIndex(where: { $0.id == id }),
               node.effectiveShape == graph.nodes[index].effectiveShape else {
             return try Self.parse(edited)
         }

@@ -287,7 +287,6 @@ final class CanvasNSView: NSView {
             self.keyboardMonitor = nil
         }
         guard let window else { return }
-        registerForDraggedTypes([.string])
         NotificationCenter.default.addObserver(
             self, selector: #selector(windowDidResignKey),
             name: NSWindow.didResignKeyNotification, object: window
@@ -1394,55 +1393,6 @@ final class CanvasNSView: NSView {
         guard draggedTool != nil else { return }
         draggedTool = nil
         updateRulerPointer(nil)
-        needsDisplay = true
-    }
-
-    private func draggedToolSpec(from sender: NSDraggingInfo) -> (type: NodeType, shape: NodeShape?)? {
-        guard let raw = sender.draggingPasteboard.string(forType: .string),
-              let tool = CanvasTool.fromDragPayload(raw) else { return nil }
-        return toolPlacementSpec(for: tool)
-    }
-
-    private func updateDraggedGhost(from sender: NSDraggingInfo) {
-        let viewPoint = convert(sender.draggingLocation, from: nil)
-        ghostPosition = transform.documentPoint(viewPoint)
-        updateRulerPointer(viewPoint)
-        needsDisplay = true
-    }
-
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard let spec = draggedToolSpec(from: sender) else { return [] }
-        commitEditing(refocus: false)
-        draggedTool = spec
-        updateDraggedGhost(from: sender)
-        return .copy
-    }
-
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard draggedTool != nil || draggedToolSpec(from: sender) != nil else { return [] }
-        if draggedTool == nil { draggedTool = draggedToolSpec(from: sender) }
-        updateDraggedGhost(from: sender)
-        return .copy
-    }
-
-    override func draggingExited(_ sender: NSDraggingInfo?) {
-        draggedTool = nil
-        updateRulerPointer(nil)
-        needsDisplay = true
-    }
-
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
-        guard let spec = draggedTool ?? draggedToolSpec(from: sender) else { return false }
-        updateDraggedGhost(from: sender)
-        draggedTool = nil
-        focusCanvas()
-        mode = .place(spec.type, spec.shape)
-        commitPlacement()
-        return true
-    }
-
-    override func concludeDragOperation(_ sender: NSDraggingInfo?) {
-        draggedTool = nil
         needsDisplay = true
     }
 

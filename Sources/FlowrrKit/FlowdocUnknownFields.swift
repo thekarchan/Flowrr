@@ -57,33 +57,4 @@ enum FlowdocUnknownFields {
         }
         return unknown
     }
-
-    static func restore(_ unknown: [String: JSONValue], into encoded: [String: JSONValue]) -> [String: JSONValue] {
-        restore(unknown, into: encoded, kind: .document)
-    }
-
-    private static func restore(
-        _ unknown: [String: JSONValue], into encoded: [String: JSONValue], kind: ObjectKind
-    ) -> [String: JSONValue] {
-        let knownKeys = kind.knownKeys
-        var result = encoded.merging(unknown.filter { !knownKeys.contains($0.key) }) { current, _ in current }
-        for child in kind.children {
-            let key = child.rawValue
-            guard case .object(let extra) = unknown[key] else { continue }
-            switch encoded[key] {
-            case .object(let object):
-                result[key] = .object(restore(extra, into: object, kind: child))
-            case .array(let items):
-                result[key] = .array(items.map { item in
-                    guard case .object(let object) = item,
-                          let id = object["id"]?.stringValue,
-                          case .object(let fields) = extra[id] else { return item }
-                    return .object(restore(fields, into: object, kind: child))
-                })
-            default:
-                break
-            }
-        }
-        return result
-    }
 }

@@ -41,8 +41,62 @@ public struct MermaidCode: Equatable {
     /// Apply only semantic differences, preserving geometry and attributes absent from Mermaid.
     public static func applying(_ text: String, parsed: MermaidSource, to original: FlowDocument,
                                 previous: MermaidSource? = nil) throws -> FlowDocument {
+        // Fast path: single-node label edit with unchanged graph topology (avoids full Mermaid export when `previous` is provided).
+        if let oldSource = previous,
+           oldSource.direction == parsed.direction,
+           oldSource.graph.nodes.count == parsed.graph.nodes.count,
+           oldSource.graph.edges.count == parsed.graph.edges.count,
+           oldSource.graph.groups.count == parsed.graph.groups.count,
+           oldSource.explicitEdges == parsed.explicitEdges,
+           oldSource.graph.edges == parsed.graph.edges,
+           oldSource.graph.groups == parsed.graph.groups {
+            let savedEdgeIDs: [String]
+            if case .object(let values) = original.ext[Self.key],
+               case .array(let ids) = values["edges"] {
+                savedEdgeIDs = ids.compactMap(\.stringValue)
+            } else {
+                savedEdgeIDs = original.graph.edges.map(\.id)
+            }
+            if savedEdgeIDs.count == parsed.graph.edges.count {
+                var changedIndex: Int?
+                var onlyOneTextEdit = true
+                let oldNodesArr = oldSource.graph.nodes
+                let newNodesArr = parsed.graph.nodes
+                for i in 0..<oldNodesArr.count {
+                    let a = oldNodesArr[i]
+                    let b = newNodesArr[i]
+                    if a.id != b.id || a.shape != b.shape || a.parent != b.parent || a.style != b.style || a.type != b.type {
+                        onlyOneTextEdit = false
+                        break
+                    }
+                    if a.text != b.text {
+                        if changedIndex != nil {
+                            onlyOneTextEdit = false
+                            break
+                        }
+                        changedIndex = i
+                    }
+                }
+                if onlyOneTextEdit {
+                    var document = original
+                    if let idx = changedIndex {
+                        let sourceID = newNodesArr[idx].id
+                        if let nativeIdx = document.graph.nodes.firstIndex(where: { $0.id == sourceID }) {
+                            document.graph.nodes[nativeIdx].text = newNodesArr[idx].text
+                            MermaidCode(text: text, edgeIDs: savedEdgeIDs).install(in: &document)
+                            return document
+                        }
+                    } else {
+                        MermaidCode(text: text, edgeIDs: savedEdgeIDs).install(in: &document)
+                        return document
+                    }
+                }
+            }
+        }
+
         let code = Self(document: original)
         let oldSource = try previous ?? MermaidSource.parse(code.text)
+
         let originalGraph = original.graph
         let oldNodes = oldSource.graph.nodesByID
         let nativeNodes = originalGraph.nodesByID
@@ -224,6 +278,74 @@ public struct MermaidCode: Equatable {
         let old = before.graph
         let new = after.graph
         guard old != new || before.layout?.direction != after.layout?.direction else { return nil }
+
+        // Fast path: single-node text edit with unchanged topology, shape, parent, and style.
+        if let parsed = previous,
+           before.layout?.direction == after.layout?.direction,
+           old.nodes.count == new.nodes.count,
+           old.edges == new.edges,
+           old.groups == new.groups {
+            var changedIdx: Int?
+            var onlyOneTextEdit = true
+            for i in 0..<old.nodes.count {
+                let a = old.nodes[i]
+                let b = new.nodes[i]
+                if a.id != b.id || a.effectiveShape != b.effectiveShape || a.parent != b.parent
+                    || MermaidAppearance(style: a.style) != MermaidAppearance(style: b.style) {
+                    onlyOneTextEdit = false
+                    break
+                }
+                if a.text != b.text {
+                    if changedIdx != nil {
+                        onlyOneTextEdit = false
+                        break
+                    }
+                    changedIdx = i
+                }
+            }
+            if onlyOneTextEdit {
+                guard let idx = changedIdx else { return nil }
+                let node = new.nodes[idx]
+                let source = Self(document: before)
+                let srcID = MermaidExporter.identifier(node.id)
+                var matchedRef: MermaidSource.Reference?
+                var defCount = 0
+                for ref in parsed.references {
+                    if case .node(let refID) = ref.object, refID == srcID, ref.definition {
+                        defCount += 1
+                        if defCount > 1 { break }
+                        matchedRef = ref
+                    }
+                }
+                if defCount == 1, let ref = matchedRef, let labelRange = ref.label {
+                    let original = source.text as NSString
+                    let escaped = MermaidExporter.escape(node.text).replacingOccurrences(of: "'", with: "#39;")
+                    let replacementText: String
+                    if ref.jsonLabel {
+                        replacementText = JSONWriter.string(from: .string(escaped))
+                    } else {
+                        let current = original.substring(with: labelRange)
+                        let trimmed = current.trimmingCharacters(in: .whitespaces)
+                        let quoted = (trimmed.hasPrefix("\"") && trimmed.hasSuffix("\""))
+                            || (trimmed.hasPrefix("'") && trimmed.hasSuffix("'"))
+                        if quoted {
+                            let quote = String(trimmed.prefix(1))
+                            let suffix = current.reversed().prefix(while: \.isWhitespace).count
+                            replacementText = String(current.prefix(while: \.isWhitespace)) + quote + escaped + quote + String(current.suffix(suffix))
+                        } else if escaped.contains(where: { "[]{}()".contains($0) }) {
+                            replacementText = "\"" + escaped + "\""
+                        } else {
+                            replacementText = escaped
+                        }
+                    }
+                    let updated = original.replacingCharacters(in: labelRange, with: replacementText)
+                    if updated == source.text { return nil }
+                    let revised = try parsed.revising(source.text, to: updated)
+                    return (MermaidCode(text: updated, edgeIDs: source.edgeIDs), revised)
+                }
+            }
+        }
+
         let oldNodes = old.nodesByID
         let newNodes = new.nodesByID
         let oldEdges = Dictionary(uniqueKeysWithValues: old.edges.map { ($0.id, $0) })

@@ -19,13 +19,6 @@ public enum CanvasTool: Hashable {
         }
     }
 
-    public var isLibraryTool: Bool {
-        switch self {
-        case .shape: true
-        default: false
-        }
-    }
-
     public var isDraggable: Bool {
         switch self {
         case .node, .shape: true

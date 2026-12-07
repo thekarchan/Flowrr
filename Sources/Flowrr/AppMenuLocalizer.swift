@@ -84,8 +84,6 @@ enum AppMenuLocalizer {
         Entry(en: "Customize Toolbar…", zhHans: "自定义工具栏…", zhHant: "自訂工具列…"),
         Entry(en: "Show Sidebar", zhHans: "显示边栏", zhHant: "顯示側邊欄"),
         Entry(en: "Hide Sidebar", zhHans: "隐藏边栏", zhHant: "隱藏側邊欄"),
-        Entry(en: "Show Inspector", zhHans: "显示检查器", zhHant: "顯示檢閱器"),
-        Entry(en: "Hide Inspector", zhHans: "隐藏检查器", zhHant: "隱藏檢閱器"),
         Entry(en: "Show Tab Bar", zhHans: "显示标签页栏", zhHant: "顯示標籤頁列"),
         Entry(en: "Hide Tab Bar", zhHans: "隐藏标签页栏", zhHant: "隱藏標籤頁列"),
         Entry(en: "Show All Tabs", zhHans: "显示所有标签页", zhHant: "顯示所有標籤頁"),

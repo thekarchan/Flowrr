@@ -100,7 +100,7 @@ public struct LayoutSpec: Codable, Equatable {
 public struct Node: Codable, Equatable, Identifiable {
     public var id: String
     public var type: NodeType
-    private var legacyShape: NodeShape?
+    var legacyShape: NodeShape?
     private static let shapeStyleKey = "app.flowrr.shape"
     private static let colorStyleKey = "app.flowrr.color"
     private static let customColorStyleKey = "app.flowrr.customColor"

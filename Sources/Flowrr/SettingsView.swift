@@ -126,14 +126,8 @@ struct SettingsView: View {
                 }
 
                 Section {
-                    Picker(L("画板尺寸"), selection: Binding(
-                        get: { pageSetupBinding.wrappedValue.preset },
-                        set: { preset in
-                            var next = pageSetupBinding.wrappedValue
-                            next.preset = preset
-                            pageSetupBinding.wrappedValue = next
-                        }
-                    )) {
+                    let pageSetup = pageSetupBinding
+                    Picker(L("画板尺寸"), selection: pageSetup.preset) {
                         Text(L("无限画板")).tag(CanvasPagePreset.infinite)
                         Divider()
                         ForEach(CanvasPagePreset.paperPresets, id: \.self) { preset in
@@ -143,48 +137,15 @@ struct SettingsView: View {
                         Divider()
                         Text(L("自定义尺寸")).tag(CanvasPagePreset.custom)
                     }
-                    if pageSetupBinding.wrappedValue.preset.isPaper {
-                        Picker(L("方向"), selection: Binding(
-                            get: { pageSetupBinding.wrappedValue.orientation },
-                            set: { orientation in
-                                var next = pageSetupBinding.wrappedValue
-                                next.orientation = orientation
-                                pageSetupBinding.wrappedValue = next
-                            }
-                        )) {
+                    if pageSetup.wrappedValue.preset.isPaper {
+                        Picker(L("方向"), selection: pageSetup.orientation) {
                             Text(L("纵向")).tag(CanvasPageOrientation.portrait)
                             Text(L("横向")).tag(CanvasPageOrientation.landscape)
                         }
                     }
-                    if pageSetupBinding.wrappedValue.preset == .custom {
-                        HStack {
-                            Text(L("宽度 (pt)"))
-                            Spacer()
-                            TextField("960", value: Binding(
-                                get: { Int(pageSetupBinding.wrappedValue.customWidth) },
-                                set: { value in
-                                    var next = pageSetupBinding.wrappedValue
-                                    next.customWidth = CanvasPageSetup.clampedDimension(Double(value), fallback: next.customWidth)
-                                    pageSetupBinding.wrappedValue = next
-                                }
-                            ), format: .number)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 90)
-                        }
-                        HStack {
-                            Text(L("高度 (pt)"))
-                            Spacer()
-                            TextField("640", value: Binding(
-                                get: { Int(pageSetupBinding.wrappedValue.customHeight) },
-                                set: { value in
-                                    var next = pageSetupBinding.wrappedValue
-                                    next.customHeight = CanvasPageSetup.clampedDimension(Double(value), fallback: next.customHeight)
-                                    pageSetupBinding.wrappedValue = next
-                                }
-                            ), format: .number)
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 90)
-                        }
+                    if pageSetup.wrappedValue.preset == .custom {
+                        dimensionField(L("宽度 (pt)"), placeholder: "960", value: pageSetup.customWidth)
+                        dimensionField(L("高度 (pt)"), placeholder: "640", value: pageSetup.customHeight)
                     }
                 } header: {
                     Text(L("背景画板"))
@@ -399,6 +360,19 @@ struct SettingsView: View {
             DispatchQueue.main.async {
                 mcpTestStatus = result
             }
+        }
+    }
+
+    private func dimensionField(_ label: String, placeholder: String, value: Binding<Double>) -> some View {
+        HStack {
+            Text(label)
+            Spacer()
+            TextField(placeholder, value: Binding(
+                get: { Int(value.wrappedValue) },
+                set: { value.wrappedValue = CanvasPageSetup.clampedDimension(Double($0), fallback: value.wrappedValue) }
+            ), format: .number)
+            .multilineTextAlignment(.trailing)
+            .frame(width: 90)
         }
     }
 

@@ -47,15 +47,6 @@ public enum CanvasInteraction {
         case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
     }
 
-    public static func cornerPosition(_ corner: ResizeCorner, of rect: CGRect) -> CGPoint {
-        switch corner {
-        case .topLeft: CGPoint(x: rect.minX, y: rect.minY)
-        case .topRight: CGPoint(x: rect.maxX, y: rect.minY)
-        case .bottomLeft: CGPoint(x: rect.minX, y: rect.maxY)
-        case .bottomRight: CGPoint(x: rect.maxX, y: rect.maxY)
-        }
-    }
-
     /// 检测鼠标是否靠近节点边缘或四角（避开 4 个连线端口圆点），返回对应的双向缩放方向。
     public static func resizeHandle(at point: CGPoint, for node: Node, zoom: CGFloat) -> ResizeHandle? {
         let safeZoom = max(zoom, 0.1)

@@ -44,8 +44,6 @@ final class PresentationController {
         (current.contentView as? PresentationView)?.stopCursorTimer()
         current.orderOut(nil)
     }
-
-    var isPresenting: Bool { window != nil }
 }
 
 final class PresentationView: NSView {

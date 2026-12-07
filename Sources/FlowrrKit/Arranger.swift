@@ -90,8 +90,9 @@ public enum Arranger {
     public static func moveCommand(for positions: [String: Vec2], in graph: Graph, name: String) -> MoveNodes? {
         guard !positions.isEmpty else { return nil }
         var from: [String: Vec2] = [:]
-        for (id, _) in positions {
-            if let node = graph.node(id) { from[id] = node.pos }
+        from.reserveCapacity(positions.count)
+        for node in graph.nodes where positions[node.id] != nil {
+            from[node.id] = node.pos
         }
         guard !from.isEmpty else { return nil }
         return MoveNodes(from: from, to: positions, name: name)

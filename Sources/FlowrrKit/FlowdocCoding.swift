@@ -38,10 +38,14 @@ public enum FlowdocJSON {
     }
 
     fileprivate static func decode(_ data: Data, allowsFutureVersion: Bool) throws -> FlowDocument {
-        let decoder = makeDecoder()
         let source: [String: JSONValue]
         do {
-            source = try decoder.decode([String: JSONValue].self, from: data)
+            guard case .object(let root) = try JSONValue.parse(data) else {
+                throw FlowdocError.notADocument("Root JSON value must be an object")
+            }
+            source = root
+        } catch let error as FlowdocError {
+            throw error
         } catch {
             throw FlowdocError.notADocument(String(describing: error))
         }
@@ -54,7 +58,7 @@ public enum FlowdocJSON {
 
         var document: FlowDocument
         do {
-            document = try decoder.decode(FlowDocument.self, from: data)
+            document = try decodeDocument(from: source)
             try DocumentValidator.checkStructure(of: document)
         } catch {
             if let version = futureVersion {
@@ -70,18 +74,238 @@ public enum FlowdocJSON {
     }
 
     public static func encodeView(_ view: ViewState) throws -> Data {
-        let raw = try makeEncoder().encode(view.clamped())
-        let value = try makeDecoder().decode(JSONValue.self, from: raw)
-        return Data((JSONWriter.string(from: value) + "\n").utf8)
+        JSONWriter.encodeView(view)
     }
 
     public static func encode(_ document: FlowDocument) throws -> Data {
-        let raw = try makeEncoder().encode(document.quantized())
-        let value = try makeDecoder().decode([String: JSONValue].self, from: raw)
-        let merged = FlowdocUnknownFields.restore(document.unknownFields, into: value)
-        var text = JSONWriter.string(from: .object(merged))
-        text += "\n" // 末尾换行
-        return Data(text.utf8)
+        JSONWriter.encode(document)
+    }
+
+    // MARK: - Single-Pass JSONValue -> FlowDocument Decoding
+
+    private static func decodeDocument(from root: [String: JSONValue]) throws -> FlowDocument {
+        let version: Int
+        if let v = root["version"], v != .null {
+            guard let i = v.integerValue else { throw FlowdocError.notADocument("Invalid version") }
+            version = i
+        } else {
+            version = 1
+        }
+        let id: UUID
+        if let raw = root["id"], raw != .null {
+            guard let str = raw.stringValue, let parsed = UUID(uuidString: str) else {
+                throw FlowdocError.notADocument("Invalid id")
+            }
+            id = parsed
+        } else {
+            id = UUID()
+        }
+        let meta: Meta? = try decodeOptionalObject(root["meta"], label: "meta") { obj in
+            Meta(
+                title: try decodeOptionalString(obj["title"], label: "meta.title"),
+                createdAt: try decodeOptionalString(obj["createdAt"], label: "meta.createdAt")
+            )
+        }
+        let themeId: ThemeID
+        if let raw = root["themeId"], raw != .null {
+            guard let str = raw.stringValue else { throw FlowdocError.notADocument("Invalid themeId") }
+            themeId = ThemeID(rawValue: str) ?? .fallback
+        } else {
+            themeId = .fallback
+        }
+        let layout: LayoutSpec? = try decodeOptionalObject(root["layout"], label: "layout") { obj in
+            let engine: LayoutEngine? = try decodeOptionalEnum(obj["engine"], label: "layout.engine")
+            let direction: LayoutDirection? = try decodeOptionalEnum(obj["direction"], label: "layout.direction")
+            let spacing: Double? = try decodeOptionalDouble(obj["spacing"], label: "layout.spacing")
+            return LayoutSpec(engine: engine, direction: direction, spacing: spacing)
+        }
+        let graph: Graph
+        if let raw = root["graph"], raw != .null {
+            guard case .object(let obj) = raw else { throw FlowdocError.notADocument("Invalid graph") }
+            graph = try decodeGraph(from: obj)
+        } else {
+            graph = Graph()
+        }
+        let presentation: Presentation? = try decodeOptionalObject(root["presentation"], label: "presentation") { obj in
+            let order: [String]? = try decodeOptionalStringArray(obj["order"], label: "presentation.order")
+            let notes: [String: String]?
+            if let raw = obj["notes"], raw != .null {
+                guard case .object(let dict) = raw else { throw FlowdocError.notADocument("Invalid presentation.notes") }
+                var map: [String: String] = [:]
+                map.reserveCapacity(dict.count)
+                for (k, v) in dict {
+                    guard let s = v.stringValue else { throw FlowdocError.notADocument("Invalid presentation.notes value") }
+                    map[k] = s
+                }
+                notes = map
+            } else {
+                notes = nil
+            }
+            return Presentation(order: order, notes: notes)
+        }
+        let importInfo: ImportInfo? = try decodeOptionalObject(root["import"], label: "import") { obj in
+            guard let format = obj["format"]?.stringValue else {
+                throw FlowdocError.notADocument("Missing import.format")
+            }
+            return ImportInfo(
+                format: format,
+                sourceName: try decodeOptionalString(obj["sourceName"], label: "import.sourceName"),
+                asset: try decodeOptionalString(obj["asset"], label: "import.asset")
+            )
+        }
+        let ext: [String: JSONValue]
+        if let raw = root["ext"], raw != .null {
+            guard case .object(let dict) = raw else { throw FlowdocError.notADocument("Invalid ext") }
+            ext = dict
+        } else {
+            ext = [:]
+        }
+        return FlowDocument(
+            version: version, id: id, meta: meta, themeId: themeId, layout: layout,
+            graph: graph, presentation: presentation, importInfo: importInfo, ext: ext
+        )
+    }
+
+    private static func decodeGraph(from obj: [String: JSONValue]) throws -> Graph {
+        guard case .array(let rawNodes)? = obj["nodes"],
+              case .array(let rawEdges)? = obj["edges"],
+              case .array(let rawGroups)? = obj["groups"] else {
+            throw FlowdocError.notADocument("Graph requires nodes, edges, and groups arrays")
+        }
+        var nodes: [Node] = []
+        nodes.reserveCapacity(rawNodes.count)
+        for item in rawNodes {
+            guard case .object(let n) = item else { throw FlowdocError.notADocument("Invalid node") }
+            nodes.append(try decodeNode(from: n))
+        }
+        var edges: [Edge] = []
+        edges.reserveCapacity(rawEdges.count)
+        for item in rawEdges {
+            guard case .object(let e) = item else { throw FlowdocError.notADocument("Invalid edge") }
+            edges.append(try decodeEdge(from: e))
+        }
+        var groups: [Group] = []
+        groups.reserveCapacity(rawGroups.count)
+        for item in rawGroups {
+            guard case .object(let g) = item else { throw FlowdocError.notADocument("Invalid group") }
+            groups.append(try decodeGroup(from: g))
+        }
+        return Graph(nodes: nodes, edges: edges, groups: groups)
+    }
+
+    private static func decodeNode(from obj: [String: JSONValue]) throws -> Node {
+        guard let id = obj["id"]?.stringValue,
+              let typeRaw = obj["type"]?.stringValue,
+              let type = NodeType(rawValue: typeRaw),
+              let text = obj["text"]?.stringValue,
+              case .object(let posObj)? = obj["pos"],
+              let x = posObj["x"]?.doubleValue, let y = posObj["y"]?.doubleValue,
+              case .object(let sizeObj)? = obj["size"],
+              let w = sizeObj["w"]?.doubleValue, let h = sizeObj["h"]?.doubleValue else {
+            throw FlowdocError.notADocument("Invalid node fields")
+        }
+        let legacyShape: NodeShape? = try decodeOptionalEnum(obj["shape"], label: "node.shape")
+        let widthMode: WidthMode? = try decodeOptionalEnum(obj["widthMode"], label: "node.widthMode")
+        let parent = try decodeOptionalString(obj["parent"], label: "node.parent")
+        let pinned: Bool?
+        if let raw = obj["pinned"], raw != .null {
+            guard let b = raw.boolValue else { throw FlowdocError.notADocument("Invalid node.pinned") }
+            pinned = b
+        } else {
+            pinned = nil
+        }
+        let style = try decodeOptionalDict(obj["style"], label: "node.style")
+        let meta = try decodeOptionalDict(obj["meta"], label: "node.meta")
+        var node = Node(
+            id: id, type: type, shape: nil, text: text,
+            pos: Vec2(x: x, y: y), size: Size2(w: w, h: h),
+            widthMode: widthMode, parent: parent, pinned: pinned, style: style, meta: meta
+        )
+        node.legacyShape = legacyShape
+        return node
+    }
+
+    private static func decodeEdge(from obj: [String: JSONValue]) throws -> Edge {
+        guard let id = obj["id"]?.stringValue,
+              case .object(let fromObj)? = obj["from"],
+              case .object(let toObj)? = obj["to"] else {
+            throw FlowdocError.notADocument("Invalid edge fields")
+        }
+        let from = try decodeEndpoint(from: fromObj)
+        let to = try decodeEndpoint(from: toObj)
+        let label = try decodeOptionalString(obj["label"], label: "edge.label")
+        let kind: EdgeKind? = try decodeOptionalEnum(obj["kind"], label: "edge.kind")
+        let arrow: ArrowStyle? = try decodeOptionalEnum(obj["arrow"], label: "edge.arrow")
+        let style = try decodeOptionalDict(obj["style"], label: "edge.style")
+        return Edge(id: id, from: from, to: to, label: label, kind: kind, arrow: arrow, style: style)
+    }
+
+    private static func decodeEndpoint(from obj: [String: JSONValue]) throws -> Endpoint {
+        guard let node = obj["node"]?.stringValue else {
+            throw FlowdocError.notADocument("Invalid endpoint")
+        }
+        let port: Port? = try decodeOptionalEnum(obj["port"], label: "endpoint.port")
+        return Endpoint(node: node, port: port)
+    }
+
+    private static func decodeGroup(from obj: [String: JSONValue]) throws -> Group {
+        guard let id = obj["id"]?.stringValue,
+              let kindRaw = obj["kind"]?.stringValue,
+              let kind = GroupKind(rawValue: kindRaw),
+              let children = try decodeOptionalStringArray(obj["children"], label: "group.children") else {
+            throw FlowdocError.notADocument("Invalid group fields")
+        }
+        let title = try decodeOptionalString(obj["title"], label: "group.title")
+        let bounds: Rect2? = try decodeOptionalObject(obj["bounds"], label: "group.bounds") { b in
+            guard let x = b["x"]?.doubleValue, let y = b["y"]?.doubleValue,
+                  let w = b["w"]?.doubleValue, let h = b["h"]?.doubleValue else {
+                throw FlowdocError.notADocument("Invalid group.bounds")
+            }
+            return Rect2(x: x, y: y, w: w, h: h)
+        }
+        return Group(id: id, kind: kind, title: title, children: children, bounds: bounds)
+    }
+
+    private static func decodeOptionalString(_ raw: JSONValue?, label: String) throws -> String? {
+        guard let raw, raw != .null else { return nil }
+        guard let s = raw.stringValue else { throw FlowdocError.notADocument("Invalid \(label)") }
+        return s
+    }
+
+    private static func decodeOptionalDouble(_ raw: JSONValue?, label: String) throws -> Double? {
+        guard let raw, raw != .null else { return nil }
+        guard let d = raw.doubleValue else { throw FlowdocError.notADocument("Invalid \(label)") }
+        return d
+    }
+
+    private static func decodeOptionalEnum<T: RawRepresentable>(_ raw: JSONValue?, label: String) throws -> T? where T.RawValue == String {
+        guard let raw, raw != .null else { return nil }
+        guard let s = raw.stringValue, let v = T(rawValue: s) else { throw FlowdocError.notADocument("Invalid \(label)") }
+        return v
+    }
+
+    private static func decodeOptionalDict(_ raw: JSONValue?, label: String) throws -> [String: JSONValue]? {
+        guard let raw, raw != .null else { return nil }
+        guard case .object(let d) = raw else { throw FlowdocError.notADocument("Invalid \(label)") }
+        return d
+    }
+
+    private static func decodeOptionalStringArray(_ raw: JSONValue?, label: String) throws -> [String]? {
+        guard let raw, raw != .null else { return nil }
+        guard case .array(let items) = raw else { throw FlowdocError.notADocument("Invalid \(label)") }
+        var out: [String] = []
+        out.reserveCapacity(items.count)
+        for item in items {
+            guard let s = item.stringValue else { throw FlowdocError.notADocument("Invalid \(label) element") }
+            out.append(s)
+        }
+        return out
+    }
+
+    private static func decodeOptionalObject<T>(_ raw: JSONValue?, label: String, _ decode: ([String: JSONValue]) throws -> T) throws -> T? {
+        guard let raw, raw != .null else { return nil }
+        guard case .object(let obj) = raw else { throw FlowdocError.notADocument("Invalid \(label)") }
+        return try decode(obj)
     }
 }
 

@@ -99,10 +99,10 @@ public enum TextMeasurer {
     public static func measure(text: String, for node: Node) -> Size2 {
         let font = node.textStyle.font()
         let mode = node.widthMode ?? .auto
-        let measured = measure(text: text, widthMode: mode,
-                               fixedWidth: node.size.w, limits: node.textWidthLimits, font: font)
         let shape = node.effectiveShape
         guard shape.isExtended || shape.hasConstrainedLabelArea else {
+            let measured = measure(text: text, widthMode: mode,
+                                   fixedWidth: node.size.w, limits: node.textWidthLimits, font: font)
             if mode == .fixed {
                 return Size2(w: measured.w, h: max(measured.h, node.size.h))
             }

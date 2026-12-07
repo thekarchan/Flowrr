@@ -5,7 +5,6 @@ enum WorkspaceLayout: String, CaseIterable {
     case canvas, split, code, detachedCanvas, detachedCode
 
     var showsCanvas: Bool { self == .canvas || self == .split || self == .detachedCode }
-    var showsCode: Bool { self == .code || self == .split || self == .detachedCanvas }
     var detached: Bool { self == .detachedCanvas || self == .detachedCode }
 
     var title: String {

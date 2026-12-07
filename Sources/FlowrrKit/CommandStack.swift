@@ -91,8 +91,6 @@ public final class CommandStack {
 
     public var canUndo: Bool { !undoStack.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
-    public var undoName: String? { undoStack.last?.name }
-    public var redoName: String? { redoStack.last?.name }
 
     public func execute(_ command: EditCommand, on document: inout FlowDocument) {
         command.apply(to: &document)
@@ -260,20 +258,4 @@ public enum GraphOperations {
         result.edges.removeAll { selection.contains($0.id) }
         return result
     }
-}
-
-/// 整份文档替换（导入用），撤销恢复原文档。
-public struct ReplaceDocument: EditCommand {
-    public let name: String
-    public let before: FlowDocument
-    public let after: FlowDocument
-
-    public init(name: String, before: FlowDocument, after: FlowDocument) {
-        self.name = name
-        self.before = before
-        self.after = after
-    }
-
-    public func apply(to document: inout FlowDocument) { document = after }
-    public func revert(in document: inout FlowDocument) { document = before }
 }

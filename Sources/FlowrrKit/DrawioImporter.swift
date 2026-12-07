@@ -198,7 +198,9 @@ public enum DrawioImporter {
             idMap[oldID] = newID
             let chain = ancestors(of: cell)
             let parent = chain.compactMap { $0.id.flatMap { groupIDs[$0] } }.first
-            let size = TextMeasurer.measure(text: text)
+            let hasW = cell.w.map { $0 > 0 } ?? false
+            let hasH = cell.h.map { $0 > 0 } ?? false
+            let fallbackSize = (hasW && hasH) ? Size2(w: 0, h: 0) : TextMeasurer.measure(text: text)
             let shape = mapShape(cell.style)
             let node = Node(
                 id: newID,
@@ -207,8 +209,8 @@ public enum DrawioImporter {
                 text: text,
                 pos: absoluteOrigin(of: cell, ancestry: chain),
                 size: Size2(
-                    w: (cell.w.map { $0 > 0 ? $0 : size.w } ?? size.w).quantizedSafe(),
-                    h: (cell.h.map { $0 > 0 ? $0 : size.h } ?? size.h).quantizedSafe()
+                    w: (hasW ? cell.w! : fallbackSize.w).quantizedSafe(),
+                    h: (hasH ? cell.h! : fallbackSize.h).quantizedSafe()
                 ),
                 widthMode: .fixed,
                 parent: parent
@@ -339,14 +341,24 @@ public enum DrawioImporter {
         return nil
     }
 
+    private static let htmlTagRegex = try! NSRegularExpression(pattern: "<[^>]+>")
+
     static func plainText(_ raw: String?) -> String {
         guard let raw, !raw.isEmpty else { return "" }
+        if !raw.contains("<") && !raw.contains("&") {
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         var text = raw
         for token in ["<br>", "<br/>", "<br />"] {
             text = text.replacingOccurrences(of: token, with: "\n", options: .caseInsensitive)
         }
-        text = text.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        text = text.replacingOccurrences(of: "&nbsp;", with: " ")
+        if text.contains("<") {
+            let ns = text as NSString
+            text = htmlTagRegex.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: ns.length), withTemplate: "")
+        }
+        if text.contains("&") {
+            text = text.replacingOccurrences(of: "&nbsp;", with: " ")
+        }
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
