@@ -498,7 +498,7 @@
 "超出单页时会自动拼接新画板，选择后会作为下次打开的默认画板尺寸。" = "Automatically tiles additional boards when content overflows, and saves as the default board size for next launch.";
 
 /* Hold to quit */
-"holdToQuit.prompt" = "Hold ⌘Q to Quit Flowrr";
+"holdToQuit.prompt" = "Hold ⌘Q to Quit";
 
 /* AI / MCP settings */
 "mcp.section.service" = "Local MCP Server";

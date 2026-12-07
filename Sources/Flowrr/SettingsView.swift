@@ -198,7 +198,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Section(L("关于")) {
-                    LabeledContent(L("版本"), value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.5")
+                    LabeledContent(L("版本"), value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.6")
                 }
             }
             .formStyle(.grouped)

@@ -246,6 +246,6 @@ struct AutomationService {
         for bundle in [Bundle.main, Bundle(url: sibling), Bundle(url: parent)].compactMap({ $0 }) {
             if let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String { return version }
         }
-        return "0.1.5"
+        return "0.1.6"
     }
 }

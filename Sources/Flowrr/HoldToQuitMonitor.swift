@@ -1,7 +1,7 @@
 import AppKit
 import FlowrrKit
 
-/// 监听 ⌘Q 长按 2 秒后才触发退出，并提供原生悬浮进度提示 HUD。
+/// 监听 ⌘Q 长按 2 秒后才触发退出，并在长按期间持续显示简洁悬浮 Toast 提示。
 @MainActor
 final class HoldToQuitMonitor {
     private let tracker = HoldToQuitTracker(requiredDuration: 2.0)
@@ -65,16 +65,12 @@ final class HoldToQuitMonitor {
 
     private func startOrContinueHold() {
         let now = ProcessInfo.processInfo.systemUptime
-        let update = tracker.beginHold(at: now)
-        switch update {
+        switch tracker.beginHold(at: now) {
         case .holding(let progress):
-            showHUD(progress: progress)
+            showHUD()
             if timer == nil {
-                let tickTimer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-                    Task { @MainActor in self?.tick() }
-                }
-                RunLoop.main.add(tickTimer, forMode: .common)
-                timer = tickTimer
+                let remaining = max(0.02, tracker.requiredDuration * (1 - progress))
+                scheduleQuitCheck(after: remaining)
             }
         case .triggered:
             triggerQuit()
@@ -83,11 +79,22 @@ final class HoldToQuitMonitor {
         }
     }
 
-    private func tick() {
+    private func scheduleQuitCheck(after delay: TimeInterval) {
+        stopTimer()
+        let checkTimer = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
+            Task { @MainActor in self?.checkHoldCompletion() }
+        }
+        RunLoop.main.add(checkTimer, forMode: .common)
+        timer = checkTimer
+    }
+
+    private func checkHoldCompletion() {
+        timer = nil
         let now = ProcessInfo.processInfo.systemUptime
         switch tracker.tick(at: now) {
         case .holding(let progress):
-            hud?.setProgress(progress)
+            let remaining = max(0.02, tracker.requiredDuration * (1 - progress))
+            scheduleQuitCheck(after: remaining)
         case .triggered:
             triggerQuit()
         case .idle:
@@ -112,26 +119,24 @@ final class HoldToQuitMonitor {
         timer = nil
     }
 
-    private func showHUD(progress: Double) {
+    private func showHUD() {
         if hud == nil {
             hud = HoldToQuitHUD()
         }
-        hud?.show(title: L("holdToQuit.prompt"), progress: progress)
+        hud?.show(title: L("holdToQuit.prompt"))
     }
 }
 
 @MainActor
 private final class HoldToQuitHUD {
     private let panel: NSPanel
+    private let container = NSView()
     private let label = NSTextField(labelWithString: "")
-    private let trackView = NSView()
-    private let fillView = NSView()
-    private var progress: Double = 0
 
     init() {
-        let size = NSSize(width: 248, height: 64)
+        let initialSize = NSSize(width: 260, height: 58)
         panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: size),
+            contentRect: NSRect(origin: .zero, size: initialSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -144,52 +149,41 @@ private final class HoldToQuitHUD {
         panel.hidesOnDeactivate = true
         panel.collectionBehavior = [.canJoinAllSpaces, .transient]
 
-        let visual = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
-        visual.material = .hudWindow
-        visual.blendingMode = .behindWindow
-        visual.state = .active
-        visual.wantsLayer = true
-        visual.layer?.cornerRadius = 14
-        visual.layer?.masksToBounds = true
-        visual.layer?.borderWidth = 0.5
-        visual.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.45).cgColor
+        container.frame = NSRect(origin: .zero, size: initialSize)
+        container.wantsLayer = true
+        container.layer?.cornerRadius = 12
+        container.layer?.masksToBounds = true
+        container.layer?.backgroundColor = NSColor(white: 0.17, alpha: 0.90).cgColor
 
-        label.font = .systemFont(ofSize: 13.5, weight: .medium)
-        label.textColor = .labelColor
+        label.font = .systemFont(ofSize: 18, weight: .semibold)
+        label.textColor = .white
         label.alignment = .center
-        label.frame = NSRect(x: 16, y: 30, width: size.width - 32, height: 20)
-        visual.addSubview(label)
+        label.lineBreakMode = .byClipping
+        container.addSubview(label)
 
-        trackView.wantsLayer = true
-        trackView.frame = NSRect(x: 24, y: 16, width: size.width - 48, height: 4)
-        trackView.layer?.cornerRadius = 2
-        trackView.layer?.masksToBounds = true
-        trackView.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.14).cgColor
-
-        fillView.wantsLayer = true
-        fillView.frame = NSRect(x: 0, y: 0, width: 0, height: 4)
-        fillView.layer?.cornerRadius = 2
-        fillView.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
-        trackView.addSubview(fillView)
-        visual.addSubview(trackView)
-
-        panel.contentView = visual
+        panel.contentView = container
     }
 
-    func show(title: String, progress: Double) {
+    func show(title: String) {
         label.stringValue = title
-        setProgress(progress)
+        label.sizeToFit()
+        let textSize = label.frame.size
+        let width = max(240, ceil(textSize.width) + 64)
+        let height: CGFloat = 58
+        let panelSize = NSSize(width: width, height: height)
+        panel.setContentSize(panelSize)
+        container.frame = NSRect(origin: .zero, size: panelSize)
+        label.frame = NSRect(
+            x: round((width - textSize.width) / 2),
+            y: round((height - textSize.height) / 2),
+            width: ceil(textSize.width),
+            height: ceil(textSize.height)
+        )
         positionPanel()
         panel.alphaValue = 1
         if !panel.isVisible {
             panel.orderFrontRegardless()
         }
-    }
-
-    func setProgress(_ value: Double) {
-        progress = min(max(value, 0), 1)
-        let width = trackView.bounds.width * CGFloat(progress)
-        fillView.frame = NSRect(x: 0, y: 0, width: width, height: trackView.bounds.height)
     }
 
     func hide(immediate: Bool) {

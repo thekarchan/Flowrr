@@ -498,7 +498,7 @@
 "超出单页时会自动拼接新画板，选择后会作为下次打开的默认画板尺寸。" = "超出单页时会自动拼接新画板，选择后会作为下次打开的默认画板尺寸。";
 
 /* Hold to quit */
-"holdToQuit.prompt" = "长按 ⌘Q 退出 Flowrr";
+"holdToQuit.prompt" = "长按 ⌘Q 退出";
 
 /* AI / MCP settings */
 "mcp.section.service" = "本地 MCP 服务";
