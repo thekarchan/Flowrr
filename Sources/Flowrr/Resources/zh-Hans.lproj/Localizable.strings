@@ -270,7 +270,8 @@
 "library.textBox.sample" = "标题\n正文";
 "edge.appearance" = "连线样式";
 "edge.arrow.direction" = "箭头方向";
-"connector.help" = "连线 · C · 点击起点和终点节点。";
+"connector.help" = "点击起点和终点节点。";
+"tool.shortcut.hint" = "快捷键：%@。";
 "library.lineStyle" = "线条样式";
 "library.lineStyle.solid" = "实线";
 "library.lineStyle.curve" = "曲线";

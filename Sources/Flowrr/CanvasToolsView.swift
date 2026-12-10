@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import FlowrrKit
 import SwiftUI
 
@@ -87,18 +88,17 @@ struct ToolDragOverlay: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
+            let isInside = bounds.contains(convert(event.locationInWindow, from: nil))
             defer {
                 downLocation = nil
                 onPress?(false)
+                if !isInside { onHover?(false) }
             }
             if isDragging {
                 isDragging = false
                 NSCursor.pop()
                 onDrop?(event.locationInWindow)
-                if !bounds.contains(convert(event.locationInWindow, from: nil)) {
-                    onHover?(false)
-                }
-            } else if downLocation != nil, bounds.contains(convert(event.locationInWindow, from: nil)) {
+            } else if downLocation != nil, isInside {
                 onClick?()
             }
         }
@@ -121,12 +121,21 @@ struct CanvasToolsView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.controlActiveState) private var controlActiveState
     @Environment(\.locale) private var locale
+    @ScaledMetric(relativeTo: .caption) private var tooltipFontSize: CGFloat = 11
     @State private var hoveredTool: CanvasTool?
     @State private var pressedTool: CanvasTool?
+    @State private var tooltipTool: CanvasTool?
+    private let toolSize: CGFloat = 26
+
+    private var tooltipTarget: CanvasTool? {
+        guard controlActiveState != .inactive, pressedTool == nil else { return nil }
+        return hoveredTool
+    }
 
     var body: some View {
         let _ = locale
         let tools = CanvasTool.all
+        let tooltipTarget = tooltipTarget
         HStack(spacing: 0) {
             ForEach(Array(tools.enumerated()), id: \.element) { index, tool in
                 if index > 0 {
@@ -144,11 +153,16 @@ struct CanvasToolsView: View {
                 let isPressed = pressedTool == tool
                 let isHovered = emphasized && hoveredTool == tool
                 let fill = isPressed ? 0.27 : active ? (contrast == .increased ? 0.26 : 0.15) : isHovered ? 0.08 : 0
+                let title = L(tool.title)
+                let detail = tool == .connect ? L("connector.help") : nil
+                let shortcutHint = L("tool.shortcut.hint", tool.shortcut)
+                let showsTooltip = tooltipTarget == tool && tooltipTool == tool
+                let tooltipAlignment: HorizontalAlignment = index == 0 ? .leading : tool == .connect ? .trailing : .center
 
                 Image(systemName: Self.symbol(for: tool))
                     .font(.system(size: 13.5, weight: active ? .semibold : .regular))
                     .foregroundStyle(foregroundStyle(active: active, emphasized: emphasized))
-                    .frame(width: 26, height: 26)
+                    .frame(width: toolSize, height: toolSize)
                     .background {
                         Circle()
                             .fill(tint.opacity(fill))
@@ -175,15 +189,67 @@ struct CanvasToolsView: View {
                         )
                     }
                     .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(L(tool.title))
+                    .accessibilityLabel(title)
+                    .accessibilityHint(detail.map { "\(shortcutHint) \($0)" } ?? shortcutHint)
                     .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
                     .accessibilityAction { choose(tool) }
-                    .help(tool == .connect ? L("connector.help") : "\(L(tool.title)) · \(tool.shortcut)")
+                    .overlay(alignment: Alignment(horizontal: tooltipAlignment, vertical: .top)) {
+                        if showsTooltip {
+                            toolTooltip(title, shortcut: tool.shortcut, detail: detail, alignment: tooltipAlignment)
+                                .offset(y: toolSize)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                    .zIndex(showsTooltip ? 1 : 0)
             }
         }
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L("画板工具"))
+        .task(id: tooltipTarget) {
+            tooltipTool = nil
+            guard let tooltipTarget else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(500))
+                tooltipTool = tooltipTarget
+            } catch {
+                // Leaving or pressing the tool cancels the pending tooltip.
+            }
+        }
+    }
+
+    private func toolTooltip(_ title: String, shortcut: String, detail: String?, alignment: HorizontalAlignment) -> some View {
+        let outline = ToolTooltipOutline(pointerAlignment: alignment, edgeInset: toolSize / 2)
+        let key = RoundedRectangle(cornerRadius: 2)
+        let font = NSFont.systemFont(ofSize: tooltipFontSize)
+        let titleLine = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: [.font: font]))
+        let titleHeight = CTLineGetBoundsWithOptions(titleLine, .useGlyphPathBounds).height
+        let keyHeight = titleHeight * 1.2
+
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Text(title)
+                Text(shortcut)
+                    .font(.system(size: keyHeight * 0.84, weight: .medium, design: .monospaced))
+                    .frame(width: keyHeight + 2, height: keyHeight)
+                    .background(Color.primary.opacity(0.08), in: key)
+                    .overlay(key.strokeBorder(Color.primary.opacity(contrast == .increased ? 0.32 : 0.18), lineWidth: 0.75))
+            }
+            if let detail {
+                Text(detail)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.system(size: tooltipFontSize))
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .padding(.top, ToolTooltipOutline.pointerHeight)
+        .background(Color(nsColor: .windowBackgroundColor), in: outline)
+        .overlay(outline.stroke(Color.primary.opacity(contrast == .increased ? 0.3 : 0.12),
+                                style: StrokeStyle(lineWidth: 1, lineJoin: .round)))
+        .shadow(color: .black.opacity(0.16), radius: 4, y: 2)
+        .fixedSize()
     }
 
     private func foregroundStyle(active: Bool, emphasized: Bool) -> Color {
@@ -203,5 +269,32 @@ struct CanvasToolsView: View {
         case .connect: "arrow.up.right"
         case .shape: "square.on.circle"
         }
+    }
+}
+
+private struct ToolTooltipOutline: Shape {
+    static let pointerHeight: CGFloat = 4
+    let pointerAlignment: HorizontalAlignment
+    let edgeInset: CGFloat
+
+    var layoutDirectionBehavior: LayoutDirectionBehavior { .mirrors }
+
+    func path(in rect: CGRect) -> Path {
+        let pointerX = switch pointerAlignment {
+        case .leading: rect.minX + edgeInset
+        case .trailing: rect.maxX - edgeInset
+        default: rect.midX
+        }
+        let body = CGRect(x: rect.minX, y: rect.minY + Self.pointerHeight,
+                          width: rect.width, height: rect.height - Self.pointerHeight)
+        let roundedBody = RoundedRectangle(cornerRadius: 6).path(in: body)
+        let pointerBase = Self.pointerHeight + 1
+        let pointer = Path { path in
+            path.move(to: CGPoint(x: pointerX, y: rect.minY))
+            path.addLine(to: CGPoint(x: pointerX + pointerBase, y: rect.minY + pointerBase))
+            path.addLine(to: CGPoint(x: pointerX - pointerBase, y: rect.minY + pointerBase))
+            path.closeSubpath()
+        }
+        return roundedBody.union(pointer)
     }
 }

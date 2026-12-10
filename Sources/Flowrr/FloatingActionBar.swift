@@ -10,6 +10,7 @@ struct FloatingActionBar: View {
     let onCanvasIntent: (CanvasIntent) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.locale) private var locale
 
     private var selectedNodes: [Node] {
@@ -29,10 +30,14 @@ struct FloatingActionBar: View {
     var body: some View {
         let _ = locale
         if !selectedNodes.isEmpty {
-            bar {
-                if showsTypographyControls(for: selectedNodes) {
+            if showsTypographyControls(for: selectedNodes) {
+                let theme = Theme.resolve(flow.themeId, appearance: colorScheme == .dark ? .dark : .light,
+                                          increasedContrast: colorSchemeContrast == .increased)
+                bar(textTheme: theme) {
                     textControls(selectedNodes)
-                } else {
+                }
+            } else {
+                bar {
                     nodeControls(selectedNodes)
                 }
             }
@@ -47,18 +52,35 @@ struct FloatingActionBar: View {
         }
     }
 
-    private func bar<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 6) {
+    @ViewBuilder
+    private func bar<Content: View>(textTheme: Theme? = nil, @ViewBuilder content: () -> Content) -> some View {
+        let controls = HStack(spacing: 6) {
             content()
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(.regularMaterial, in: Capsule())
-        .overlay {
-            Capsule()
-                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+
+        if let textTheme {
+            let strongBorder = textTheme.id == .contrast || colorSchemeContrast == .increased
+            let border = strongBorder ? textTheme.nodeStroke : textTheme.nodeText.withAlphaComponent(0.10)
+            controls
+                .background {
+                    Capsule()
+                        .fill(Color(nsColor: textTheme.nodeFill))
+                        .shadow(color: .black.opacity(textTheme.appearance == .dark ? 0.24 : 0.09), radius: 4, y: 2)
+                }
+                .overlay {
+                    Capsule().strokeBorder(Color(nsColor: border), lineWidth: strongBorder ? 1 : 0.75)
+                }
+        } else {
+            controls
+                .background(.regularMaterial, in: Capsule())
+                .overlay {
+                    Capsule()
+                        .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+                }
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 10, y: 3)
         }
-        .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.35 : 0.10), radius: 10, y: 3)
     }
 
     private func showsTypographyControls(for nodes: [Node]) -> Bool {

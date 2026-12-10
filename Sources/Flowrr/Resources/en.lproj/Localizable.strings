@@ -271,7 +271,8 @@
 "library.textBox.sample" = "Heading\nBody text";
 "edge.appearance" = "Connector Style";
 "edge.arrow.direction" = "Arrow Direction";
-"connector.help" = "Connect · C · Click the source and target nodes.";
+"connector.help" = "Click the source and target nodes.";
+"tool.shortcut.hint" = "Shortcut: %@.";
 "library.lineStyle" = "Line Style";
 "library.lineStyle.solid" = "Solid";
 "library.lineStyle.curve" = "Curve";

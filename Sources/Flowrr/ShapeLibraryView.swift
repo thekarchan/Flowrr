@@ -25,6 +25,7 @@ struct ShapeLibraryView: View {
         VStack(alignment: .leading, spacing: 10) {
             CanvasToolsView(selected: selected, choose: choose, dragHandler: dragHandler)
                 .frame(maxWidth: .infinity)
+                .zIndex(1)
             Divider()
 
             ScrollView {
