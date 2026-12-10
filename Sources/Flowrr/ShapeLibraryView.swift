@@ -2,6 +2,10 @@ import FlowrrKit
 import SwiftUI
 
 struct ShapeLibraryView: View {
+    static let minWidth: CGFloat = 232
+    static let defaultWidth: CGFloat = 244
+    static let maxWidth: CGFloat = 304
+
     let selected: CanvasTool?
     let choose: (CanvasTool) -> Void
     var dragHandler: ToolDragHandler? = nil
@@ -38,7 +42,7 @@ struct ShapeLibraryView: View {
             }
         }
         .padding(10)
-        .frame(minWidth: 232, idealWidth: 244, maxWidth: 304, maxHeight: .infinity)
+        .frame(minWidth: Self.minWidth, idealWidth: Self.defaultWidth, maxWidth: Self.maxWidth, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
         .accessibilityElement(children: .contain)
         .accessibilityLabel(L("library.title"))
@@ -103,10 +107,10 @@ struct ShapeLibraryView: View {
         let purpose = L(detail)
         let isSelected = selected == tool
         let isPressed = pressed == tool
-        let tint = controlActiveState == .inactive ? Color.primary : Color.accentColor
-        let background = isPressed ? tint.opacity(0.22)
-            : isSelected ? tint.opacity(contrast == .increased ? 0.24 : 0.14)
-            : Color.primary.opacity(hovered == tool ? 0.08 : 0)
+        let emphasized = controlActiveState != .inactive
+        let background = isPressed ? Color.primary.opacity(0.20)
+            : isSelected ? Color.primary.opacity(emphasized ? (contrast == .increased ? 0.24 : 0.14) : 0.09)
+            : Color.primary.opacity(hovered == tool ? 0.07 : 0)
         return VStack(spacing: 5) {
             icon()
                 .frame(width: 40, height: 25)
@@ -122,8 +126,14 @@ struct ShapeLibraryView: View {
         .frame(maxWidth: .infinity)
         .frame(height: 64, alignment: .top)
         .background(background, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            if isSelected && contrast == .increased {
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(Color.primary.opacity(emphasized ? 0.65 : 0.4), lineWidth: 1)
+            }
+        }
         .contentShape(Rectangle())
-        .foregroundStyle(isSelected ? tint : .primary)
+        .foregroundStyle(.primary)
         .overlay {
             ToolDragOverlay(
                 isDraggable: tool.isDraggable && dragHandler != nil,

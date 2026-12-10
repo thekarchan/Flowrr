@@ -27,6 +27,7 @@ struct DocumentView: View {
     @State private var customWidthDraft = ""
     @State private var customHeightDraft = ""
     @SceneStorage("showShapeLibrary") private var showShapeLibrary = true
+    @SceneStorage("shapeLibraryWidth") private var shapeLibraryWidth = Double(ShapeLibraryView.defaultWidth)
     @State private var interactionHint: CanvasNSView.InteractionHint = .idle
     @State private var isEditingNodeText = false
     @State private var showImportReport: Bool
@@ -519,28 +520,32 @@ struct DocumentView: View {
     }
 
     private var canvasPane: some View {
-        HSplitView {
-            if showShapeLibrary {
-                ShapeLibraryView(
-                    selected: activeTool,
-                    choose: { tool in
-                        canvasActions.view?.chooseTool(tool)
+        CollapsibleSidebarSplitView(
+            isExpanded: showShapeLibrary,
+            sidebarWidth: $shapeLibraryWidth,
+            minWidth: ShapeLibraryView.minWidth,
+            defaultWidth: ShapeLibraryView.defaultWidth,
+            maxWidth: ShapeLibraryView.maxWidth
+        ) {
+            ShapeLibraryView(
+                selected: activeTool,
+                choose: { tool in
+                    canvasActions.view?.chooseTool(tool)
+                },
+                dragHandler: ToolDragHandler(
+                    onDrag: { tool, windowPoint in
+                        canvasActions.view?.updateExternalToolDrag(tool, windowPoint: windowPoint)
                     },
-                    dragHandler: ToolDragHandler(
-                        onDrag: { tool, windowPoint in
-                            canvasActions.view?.updateExternalToolDrag(tool, windowPoint: windowPoint)
-                        },
-                        onDrop: { tool, windowPoint in
-                            canvasActions.view?.finishExternalToolDrag(tool, windowPoint: windowPoint)
-                        },
-                        onCancel: {
-                            canvasActions.view?.cancelExternalToolDrag()
-                        }
-                    )
+                    onDrop: { tool, windowPoint in
+                        canvasActions.view?.finishExternalToolDrag(tool, windowPoint: windowPoint)
+                    },
+                    onCancel: {
+                        canvasActions.view?.cancelExternalToolDrag()
+                    }
                 )
-            }
+            )
+        } content: {
             canvasContent
-                .layoutPriority(1)
         }
     }
 

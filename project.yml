@@ -132,6 +132,7 @@ targets:
       - path: Sources/Flowrr/DetachedEditor.swift
       - path: Sources/Flowrr/MermaidEditor.swift
       - path: Sources/Flowrr/CodeWorkspace.swift
+      - path: Sources/Flowrr/CollapsibleSidebarSplitView.swift
       - path: Sources/Flowrr/DocumentToolbar.swift
       - path: Sources/Flowrr/DocumentQuitReview.swift
       - path: Sources/Flowrr/ExportKind.swift

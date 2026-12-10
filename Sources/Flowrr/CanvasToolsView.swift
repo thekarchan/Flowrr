@@ -149,10 +149,11 @@ struct CanvasToolsView: View {
                 }
                 let active = tool == selected
                 let emphasized = controlActiveState != .inactive
-                let tint = active && emphasized ? Color.accentColor : Color.primary
                 let isPressed = pressedTool == tool
                 let isHovered = emphasized && hoveredTool == tool
-                let fill = isPressed ? 0.27 : active ? (contrast == .increased ? 0.26 : 0.15) : isHovered ? 0.08 : 0
+                let fill = isPressed ? 0.22
+                    : active ? (emphasized ? (contrast == .increased ? 0.26 : 0.14) : 0.09)
+                    : isHovered ? 0.07 : 0
                 let title = L(tool.title)
                 let detail = tool == .connect ? L("connector.help") : nil
                 let shortcutHint = L("tool.shortcut.hint", tool.shortcut)
@@ -165,10 +166,10 @@ struct CanvasToolsView: View {
                     .frame(width: toolSize, height: toolSize)
                     .background {
                         Circle()
-                            .fill(tint.opacity(fill))
+                            .fill(Color.primary.opacity(fill))
                             .padding(2)
                         if active && contrast == .increased {
-                            Circle().strokeBorder(tint.opacity(0.75), lineWidth: 1)
+                            Circle().strokeBorder(Color.primary.opacity(emphasized ? 0.65 : 0.4), lineWidth: 1)
                         }
                     }
                     .overlay {
@@ -256,7 +257,7 @@ struct CanvasToolsView: View {
         if !emphasized {
             return active ? .primary : .secondary
         }
-        return active ? .accentColor : .primary
+        return .primary
     }
 
     static func symbol(for tool: CanvasTool) -> String {
