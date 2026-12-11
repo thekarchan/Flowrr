@@ -9,6 +9,11 @@ final class CanvasNSView: NSView {
         case idle, placing, choosingSource, choosingTarget, panning
     }
 
+    struct EditingNodeState: Equatable {
+        let nodeID: String
+        let allowsItalic: Bool
+    }
+
     private enum Mode {
         case idle
         case place(NodeType, NodeShape?)
@@ -60,9 +65,10 @@ final class CanvasNSView: NSView {
     var onToolChange: ((CanvasTool?) -> Void)?
     var onToggleGrid: (() -> Void)?
     var onInteractionHintChange: ((InteractionHint) -> Void)?
-    var onEditingTextChange: ((Bool) -> Void)?
+    var onEditingNodeChange: ((EditingNodeState?) -> Void)?
     var onFeedback: ((String) -> Void)?
     var onCopySelection: ((Bool) -> Void)?
+    private var publishedEditingNodeState: EditingNodeState?
     private var keyboardMonitor: Any?
     private var revealTimer: Timer?
     private var flowBranches: [String: FlowTrace.Branch] = [:]
@@ -2434,10 +2440,13 @@ final class CanvasNSView: NSView {
         let alignment = TextLayout.alignment(for: node, width: max(0, labelWidth - insetX * 2))
         let style = node.textStyle
         editor.automaticallyAlignsText = style.alignment == .automatic && !node.effectiveShape.alignsLabelToTop
-        var attributes = TextMeasurer.attributes(font: style.font(scale: transform.zoom), alignment: alignment)
+        editor.nodeTextStyle = style
+        editor.nodeTextScale = transform.zoom
+        var attributes = TextMeasurer.attributes(font: style.uprightFont(scale: transform.zoom), alignment: alignment)
         attributes[.foregroundColor] = theme.nodeText
         editor.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: editor.textStorage?.length ?? 0))
         editor.typingAttributes = attributes
+        editor.applyNodeTextStyleAttributes()
 
         editor.onCommit = { [weak self] in self?.commitEditing() }
         editor.onAdvance = { [weak self] sibling in
@@ -2463,7 +2472,7 @@ final class CanvasNSView: NSView {
         editor.centerTextIfNeeded()
         window?.makeFirstResponder(editor)
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
-        onEditingTextChange?(true)
+        publishEditingNodeState(EditingNodeState(nodeID: node.id, allowsItalic: NodeTextStyle.containsEnglish(node.text)))
         needsDisplay = true
     }
 
@@ -2474,15 +2483,28 @@ final class CanvasNSView: NSView {
         let insetX = min(TextMeasurer.insetX, max(0, (labelWidth - 1) / 2))
         let alignment = TextLayout.alignment(for: node, width: max(0, labelWidth - insetX * 2))
         editor.automaticallyAlignsText = style.alignment == .automatic && !node.effectiveShape.alignsLabelToTop
-        var attributes = TextMeasurer.attributes(font: style.font(scale: transform.zoom), alignment: alignment)
+        editor.nodeTextStyle = style
+        editor.nodeTextScale = transform.zoom
+        var attributes = TextMeasurer.attributes(font: style.uprightFont(scale: transform.zoom), alignment: alignment)
         attributes[.foregroundColor] = theme.nodeText
         editor.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: editor.textStorage?.length ?? 0))
         editor.typingAttributes = attributes
+        editor.applyNodeTextStyleAttributes()
         let newSize = TextMeasurer.measure(text: editor.string, for: node)
         editingPreviewSize = newSize
         applyEditorGeometry(for: node, text: editor.string, size: newSize, to: editor)
         editor.centerTextIfNeeded()
         needsDisplay = true
+    }
+
+    func liveEditingText(for nodeID: String) -> String? {
+        editingNodeID == nodeID ? editor?.string : nil
+    }
+
+    private func publishEditingNodeState(_ state: EditingNodeState?) {
+        guard publishedEditingNodeState != state else { return }
+        publishedEditingNodeState = state
+        onEditingNodeChange?(state)
     }
 
     private func makeLabelEditor(
@@ -2667,6 +2689,7 @@ final class CanvasNSView: NSView {
             return
         }
         guard let nodeID = editingNodeID, let node = flow.graph.node(nodeID) else { return }
+        publishEditingNodeState(EditingNodeState(nodeID: nodeID, allowsItalic: NodeTextStyle.containsEnglish(text)))
         let newSize = TextMeasurer.measure(text: text, for: node)
         editingPreviewSize = newSize
         applyEditorGeometry(for: node, text: text, size: newSize, to: editor)
@@ -2692,7 +2715,7 @@ final class CanvasNSView: NSView {
         editor.verticalCenter = topAligned ? nil : frame.midY
         var insetY = TextMeasurer.insetY
         if !topAligned {
-            let measuredHeight = TextMeasurer.height(for: text, width: rect.width, font: node.textStyle.font())
+            let measuredHeight = TextMeasurer.height(for: text, width: rect.width, style: node.textStyle)
             insetY += max(0, (rect.height - measuredHeight) / 2)
         }
         let inset = NSSize(width: insetX * transform.zoom, height: insetY * transform.zoom)
@@ -2744,8 +2767,30 @@ final class CanvasNSView: NSView {
         if editor.hasMarkedText() { editor.unmarkText() }
         let text = editor.string
         endEditingView(refocus: refocus)
-        guard text != node.text else { return }
-        let newSize = TextMeasurer.measure(text: text, for: node)
+        let clearsItalic = node.textStyle.face.isItalic && !NodeTextStyle.containsEnglish(text)
+        guard text != node.text || clearsItalic else { return }
+        var styledNode = node
+        if clearsItalic {
+            styledNode.textStyle.face = styledNode.textStyle.face.withoutItalic
+        }
+        let newSize = TextMeasurer.measure(text: text, for: styledNode)
+
+        if clearsItalic {
+            let before = flow.graph
+            var after = before
+            if let index = after.nodes.firstIndex(where: { $0.id == nodeID }) {
+                after.nodes[index].pos = TextMeasurer.centeredResizePosition(
+                    from: after.nodes[index].pos,
+                    oldSize: after.nodes[index].size,
+                    newSize: newSize
+                )
+                after.nodes[index].text = text
+                after.nodes[index].size = newSize
+                after.nodes[index].textStyle.face = after.nodes[index].textStyle.face.withoutItalic
+            }
+            commitGraph(after, selecting: [nodeID], name: L("编辑文本"), original: before)
+            return
+        }
 
         if let index = flow.graph.nodes.firstIndex(where: { $0.id == nodeID }) {
             flow.graph.nodes[index].pos = TextMeasurer.centeredResizePosition(
@@ -2787,13 +2832,21 @@ final class CanvasNSView: NSView {
             draft.graph.groups[index].title = newTitle
             return draft
         }
-        guard let id = editingNodeID, let node = document.graph.node(id),
-              editor.string != node.text else { return nil }
+        guard let id = editingNodeID, let node = document.graph.node(id) else { return nil }
         let text = editor.string
-        let size = TextMeasurer.measure(text: text, for: node)
+        let clearsItalic = node.textStyle.face.isItalic && !NodeTextStyle.containsEnglish(text)
+        guard text != node.text || clearsItalic else { return nil }
+        var styledNode = node
+        if clearsItalic {
+            styledNode.textStyle.face = styledNode.textStyle.face.withoutItalic
+        }
+        let size = TextMeasurer.measure(text: text, for: styledNode)
         var draft = document
         SetNodeText(nodeID: id, oldText: node.text, newText: text, oldSize: node.size, newSize: size)
             .apply(to: &draft)
+        if clearsItalic, let index = draft.graph.indexOfNode[id] {
+            draft.graph.nodes[index].textStyle.face = styledNode.textStyle.face
+        }
         return draft
     }
 
@@ -2806,7 +2859,7 @@ final class CanvasNSView: NSView {
         editingGroupID = nil
         editingPreviewSize = nil
         editor.removeFromSuperview()
-        if wasEditingNode { onEditingTextChange?(false) }
+        if wasEditingNode { publishEditingNodeState(nil) }
         if refocus { focusCanvas() }
         needsDisplay = true
     }

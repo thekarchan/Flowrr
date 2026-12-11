@@ -147,7 +147,7 @@ public enum SVGExporter {
         let colors = theme.nodeColors(for: node.nodeColor, customHex: node.customColorHex, isNote: node.effectiveShape == .note)
         let textColor = appearance.color("color")
             ?? (node.customColorHex != nil ? theme.contrastingText(on: appearance.color("fill") ?? colors.fill) : theme.nodeText)
-        let block = TextLayout.Block(node.text, width: inset.width, font: style.font(), alignment: style.alignment)
+        let block = TextLayout.Block(node.text, width: inset.width, style: style)
         let topAligned = node.effectiveShape.alignsLabelToTop
         let origin = block.origin(in: inset, topAligned: topAligned)
         let (anchor, x) = switch block.resolvedAlignment(topAligned: topAligned) {
@@ -156,13 +156,24 @@ public enum SVGExporter {
         default: ("start", inset.minX)
         }
         let weight = style.face.isBold ? " font-weight=\"700\"" : ""
-        let italic = style.face.isItalic ? " font-style=\"italic\"" : ""
 
         var out = ""
         for line in block.lines() where line.baseline <= inset.maxY - origin.y {
             let baseline = origin.y + line.baseline
+            let runs = style.runs(for: line.text)
+            let wholeLineItalic = runs.count == 1 && runs[0].isItalic
+            let italic = wholeLineItalic ? " font-style=\"italic\"" : ""
+            let content: String
+            if wholeLineItalic || !runs.contains(where: \.isItalic) {
+                content = escape(line.text)
+            } else {
+                content = runs.map { run in
+                    let chunk = escape(String(line.text[run.range]))
+                    return run.isItalic ? "<tspan font-style=\"italic\">\(chunk)</tspan>" : chunk
+                }.joined()
+            }
             out += "      <text x=\"\(num(x))\" y=\"\(num(baseline))\" font-size=\"\(num(style.size))\" text-anchor=\"\(anchor)\"\(weight)\(italic)"
-            out += " fill=\"\(color(textColor))\">\(escape(line.text))</text>\n"
+            out += " fill=\"\(color(textColor))\">\(content)</text>\n"
         }
         return out
     }

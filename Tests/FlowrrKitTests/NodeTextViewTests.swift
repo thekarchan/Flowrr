@@ -159,4 +159,31 @@ final class NodeTextViewTests: XCTestCase {
         XCTAssertEqual(editor.string, draft)
         XCTAssertEqual(observed, [draft, draft])
     }
+
+    @MainActor
+    func testInlineEditorAppliesItalicOnlyToEnglishText() throws {
+        let style = NodeTextStyle(size: 16, face: .italic)
+        let editor = NodeTextView(frame: NSRect(x: 0, y: 0, width: 220, height: 60))
+        editor.isRichText = false
+        editor.nodeTextStyle = style
+        editor.nodeTextScale = 1
+        editor.typingAttributes = TextMeasurer.attributes(font: style.uprightFont(), alignment: .center)
+
+        editor.insertText("提交 Order 订单", replacementRange: NSRange(location: 0, length: 0))
+        let storage = try XCTUnwrap(editor.textStorage)
+        let text = storage.string as NSString
+        let cnFont = try XCTUnwrap(storage.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let enFont = try XCTUnwrap(storage.attribute(.font, at: text.range(of: "Order").location, effectiveRange: nil) as? NSFont)
+        let tailFont = try XCTUnwrap(storage.attribute(.font, at: text.range(of: "订单").location, effectiveRange: nil) as? NSFont)
+        XCTAssertFalse(cnFont.fontDescriptor.symbolicTraits.contains(.italic))
+        XCTAssertTrue(enFont.fontDescriptor.symbolicTraits.contains(.italic))
+        XCTAssertFalse(tailFont.fontDescriptor.symbolicTraits.contains(.italic))
+
+        // Replacing with pure Chinese + CJK punctuation keeps every glyph upright.
+        editor.insertText("说明——备注123", replacementRange: NSRange(location: 0, length: storage.length))
+        storage.enumerateAttribute(.font, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            let font = value as? NSFont
+            XCTAssertFalse(font?.fontDescriptor.symbolicTraits.contains(.italic) ?? true)
+        }
+    }
 }

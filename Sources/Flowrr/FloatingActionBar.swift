@@ -5,9 +5,12 @@ import FlowrrKit
 struct FloatingActionBar: View {
     let flow: FlowDocument
     let selection: Set<String>
-    var isEditingText: Bool = false
+    var editingNode: CanvasNSView.EditingNodeState? = nil
+    var liveText: ((String) -> String?)? = nil
     let apply: (EditCommand) -> Void
     let onCanvasIntent: (CanvasIntent) -> Void
+
+    private var isEditingText: Bool { editingNode != nil }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -94,7 +97,14 @@ struct FloatingActionBar: View {
         let sharedSize = uniqueSizes.count == 1 ? uniqueSizes.first : nil
         let referenceSize = sharedSize ?? nodes.first?.textStyle.size ?? TextMeasurer.fontSize
         let allBold = nodes.allSatisfy { $0.textStyle.face.isBold }
-        let allItalic = nodes.allSatisfy { $0.textStyle.face.isItalic }
+        let italicNodes = nodes.filter { node in
+            if let editingNode, editingNode.nodeID == node.id {
+                return editingNode.allowsItalic
+            }
+            return NodeTextStyle.containsEnglish(node.text)
+        }
+        let italicEnabled = !italicNodes.isEmpty
+        let allItalic = italicEnabled && italicNodes.allSatisfy { $0.textStyle.face.isItalic }
         let uniqueAlignments = Set(nodes.map { $0.textStyle.alignment })
         let sharedAlignment = uniqueAlignments.count == 1 ? uniqueAlignments.first : nil
 
@@ -139,12 +149,12 @@ struct FloatingActionBar: View {
 
         barDivider
 
-        // 2. 字形（粗体 / 斜体）
+        // 2. 字形（粗体 / 斜体，仅支持英文斜体）
         HStack(spacing: 2) {
             iconButton("bold", help: L("text.style.face.bold"), active: allBold) {
                 updateTextStyle(ids: ids) { $0.face = allBold ? ($0.face.isItalic ? .italic : .regular) : ($0.face.isItalic ? .boldItalic : .bold) }
             }
-            iconButton("italic", help: L("text.style.face.italic"), active: allItalic) {
+            iconButton("italic", help: L("text.style.face.italic"), active: allItalic, disabled: !italicEnabled) {
                 updateTextStyle(ids: ids) { $0.face = allItalic ? ($0.face.isBold ? .bold : .regular) : ($0.face.isBold ? .boldItalic : .italic) }
             }
         }
@@ -184,7 +194,13 @@ struct FloatingActionBar: View {
     }
 
     private func updateTextStyle(ids: Set<String>, _ update: (inout NodeTextStyle) -> Void) {
-        if let command = GraphEditing.nodeTextStyleEdit(ids: ids, in: flow.graph, name: L("text.style.edit"), update: update) {
+        if let command = GraphEditing.nodeTextStyleEdit(
+            ids: ids,
+            in: flow.graph,
+            name: L("text.style.edit"),
+            effectiveText: { node in liveText?(node.id) ?? node.text },
+            update: update
+        ) {
             apply(command)
         }
     }
@@ -372,19 +388,24 @@ struct FloatingActionBar: View {
         help: String,
         active: Bool = false,
         destructive: Bool = false,
+        disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(destructive ? .red : (active ? Color.accentColor : .primary))
-                .frame(width: 24, height: 22)
-                .background(active ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
-                .contentShape(Rectangle())
+        HStack(spacing: 0) {
+            Button(action: action) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(destructive ? .red : (active && !disabled ? Color.accentColor : .primary))
+                    .opacity(disabled ? 0.35 : 1)
+                    .frame(width: 24, height: 22)
+                    .background(active && !disabled ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .accessibilityLabel(help)
         }
-        .buttonStyle(.plain)
         .help(help)
-        .accessibilityLabel(help)
     }
 
     private func sharedNodeColor(in nodes: [Node]) -> NodeColor? {

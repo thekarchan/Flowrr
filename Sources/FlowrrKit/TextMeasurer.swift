@@ -72,10 +72,32 @@ public enum TextMeasurer {
         limits: TextWidthLimits = TextWidthLimits(),
         font: NSFont = .systemFont(ofSize: fontSize)
     ) -> Size2 {
-        // 空文本也要占一行，否则节点会塌成一条线
         let content = text.isEmpty ? " " : text
         let attributed = NSAttributedString(string: content, attributes: attributes(font: font, alignment: .center))
+        return measure(attributed: attributed, pointSize: font.pointSize,
+                       widthMode: widthMode, fixedWidth: fixedWidth, limits: limits)
+    }
 
+    public static func measure(
+        text: String,
+        widthMode: WidthMode = .auto,
+        fixedWidth: Double? = nil,
+        limits: TextWidthLimits = TextWidthLimits(),
+        style: NodeTextStyle
+    ) -> Size2 {
+        let content = text.isEmpty ? " " : text
+        let attributed = style.attributedString(for: content, alignment: .center)
+        return measure(attributed: attributed, pointSize: style.size,
+                       widthMode: widthMode, fixedWidth: fixedWidth, limits: limits)
+    }
+
+    private static func measure(
+        attributed: NSAttributedString,
+        pointSize: CGFloat,
+        widthMode: WidthMode,
+        fixedWidth: Double?,
+        limits: TextWidthLimits
+    ) -> Size2 {
         let width: CGFloat
         switch widthMode {
         case .fixed:
@@ -93,16 +115,16 @@ public enum TextMeasurer {
         let contentWidth = max(1, width - insetX * 2)
         let measured = boundingSize(attributed, width: contentWidth)
         let height = quantize(Double(measured.height + insetY * 2))
-        return Size2(w: quantize(width), h: max(height, quantize(Double(insetY * 2 + font.pointSize))))
+        return Size2(w: quantize(width), h: max(height, quantize(Double(insetY * 2 + pointSize))))
     }
 
     public static func measure(text: String, for node: Node) -> Size2 {
-        let font = node.textStyle.font()
+        let style = node.textStyle
         let mode = node.widthMode ?? .auto
         let shape = node.effectiveShape
         guard shape.isExtended || shape.hasConstrainedLabelArea else {
             let measured = measure(text: text, widthMode: mode,
-                                   fixedWidth: node.size.w, limits: node.textWidthLimits, font: font)
+                                   fixedWidth: node.size.w, limits: node.textWidthLimits, style: style)
             if mode == .fixed {
                 return Size2(w: measured.w, h: max(measured.h, node.size.h))
             }
@@ -114,7 +136,7 @@ public enum TextMeasurer {
         }
 
         let content = text.isEmpty ? " " : text
-        let attributed = NSAttributedString(string: content, attributes: attributes(font: font, alignment: .center))
+        let attributed = style.attributedString(for: content, alignment: .center)
         let singleLine = Double(boundingSize(attributed, width: .greatestFiniteMagnitude).width) + Double(insetX * 2)
 
         if shape == .stadium {
@@ -130,8 +152,8 @@ public enum TextMeasurer {
             }
             let innerWidth = Double(shape.labelArea(in: CGRect(x: 0, y: 0, width: width, height: max(node.size.h, 44))).width)
             let height = max(
-                Self.height(for: text, width: innerWidth, font: font),
-                quantize(Double(insetY * 2 + font.pointSize))
+                Self.height(for: text, width: innerWidth, style: style),
+                quantize(Double(insetY * 2 + style.size))
             )
             return Size2(w: quantize(width), h: quantize(height))
         }
@@ -151,7 +173,7 @@ public enum TextMeasurer {
             width = min(max(singleLine / areaWidth, minimum.w), maxOuter)
         }
 
-        let innerHeight = Self.height(for: text, width: max(1, width * areaWidth), font: font)
+        let innerHeight = Self.height(for: text, width: max(1, width * areaWidth), style: style)
         let baseMinHeight = shape == .diamond ? max(minimum.h, 68) : minimum.h
         let minHeight = mode == .fixed ? max(baseMinHeight, node.size.h) : baseMinHeight
         let height = max(minHeight, innerHeight / areaHeight)
@@ -166,6 +188,13 @@ public enum TextMeasurer {
     public static func height(for text: String, width: Double, font: NSFont = .systemFont(ofSize: fontSize)) -> Double {
         let content = text.isEmpty ? " " : text
         let attributed = NSAttributedString(string: content, attributes: attributes(font: font, alignment: .center))
+        let measured = boundingSize(attributed, width: max(1, CGFloat(width) - insetX * 2))
+        return quantize(Double(measured.height + insetY * 2))
+    }
+
+    public static func height(for text: String, width: Double, style: NodeTextStyle) -> Double {
+        let content = text.isEmpty ? " " : text
+        let attributed = style.attributedString(for: content, alignment: .center)
         let measured = boundingSize(attributed, width: max(1, CGFloat(width) - insetX * 2))
         return quantize(Double(measured.height + insetY * 2))
     }

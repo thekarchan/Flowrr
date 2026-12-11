@@ -375,7 +375,7 @@
 "text.style.face" = "Typeface";
 "text.style.face.regular" = "Regular";
 "text.style.face.bold" = "Bold";
-"text.style.face.italic" = "Italic";
+"text.style.face.italic" = "Italic (English Only)";
 "text.style.face.boldItalic" = "Bold Italic";
 "text.style.alignment" = "Text Alignment";
 "text.style.alignment.automatic" = "Automatic";

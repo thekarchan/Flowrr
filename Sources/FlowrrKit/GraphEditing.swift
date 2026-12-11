@@ -26,7 +26,11 @@ public enum GraphEditing {
     }
 
     public static func nodeTextStyleEdit(
-        ids: Set<String>, in graph: Graph, name: String, update: (inout NodeTextStyle) -> Void
+        ids: Set<String>,
+        in graph: Graph,
+        name: String,
+        effectiveText: ((Node) -> String)? = nil,
+        update: (inout NodeTextStyle) -> Void
     ) -> GraphEdit? {
         var updated = graph
         for index in updated.nodes.indices where ids.contains(updated.nodes[index].id) {
@@ -34,6 +38,10 @@ public enum GraphEditing {
             let before = node.textStyle
             var after = before
             update(&after)
+            let text = effectiveText?(node) ?? node.text
+            if after.face.isItalic && !NodeTextStyle.containsEnglish(text) {
+                after.face = after.face.withoutItalic
+            }
             guard after != before else { continue }
             node.textStyle = after
             if after.size != before.size || after.face != before.face {
@@ -259,9 +267,17 @@ public enum GraphEditing {
         var working = document
         var source = original
         if let text, text != original.text {
-            let size = TextMeasurer.measure(text: text, for: original)
+            var styled = original
+            let clearsItalic = styled.textStyle.face.isItalic && !NodeTextStyle.containsEnglish(text)
+            if clearsItalic {
+                styled.textStyle.face = styled.textStyle.face.withoutItalic
+            }
+            let size = TextMeasurer.measure(text: text, for: styled)
             SetNodeText(nodeID: id, oldText: original.text, newText: text, oldSize: original.size, newSize: size)
                 .apply(to: &working)
+            if clearsItalic, let index = working.graph.indexOfNode[id] {
+                working.graph.nodes[index].textStyle.face = styled.textStyle.face
+            }
             source = working.graph.node(id) ?? source
         }
 

@@ -38,7 +38,7 @@ public enum TextLayout {
         if let alignment = node.textStyle.alignment.explicit { return alignment }
         if node.effectiveShape.alignsLabelToTop || node.text.contains(where: \.isNewline) { return .left }
         guard !node.text.isEmpty, width > 1 else { return .center }
-        return Block(node.text, width: width, font: node.textStyle.font()).resolvedAlignment(topAligned: false)
+        return Block(node.text, width: width, style: node.textStyle).resolvedAlignment(topAligned: false)
     }
 
     final class Block {
@@ -61,13 +61,27 @@ public enum TextLayout {
         private let alignment: NodeTextStyle.Alignment
         private let lineHeight: CGFloat
 
-        init(_ text: String, width: CGFloat, font: NSFont = .systemFont(ofSize: TextMeasurer.fontSize),
-             alignment: NodeTextStyle.Alignment = .automatic, color: NSColor? = nil) {
-            self.alignment = alignment
-            self.lineHeight = font.pointSize * TextMeasurer.lineHeightRatio
+        convenience init(_ text: String, width: CGFloat, font: NSFont = .systemFont(ofSize: TextMeasurer.fontSize),
+                         alignment: NodeTextStyle.Alignment = .automatic, color: NSColor? = nil) {
             var attributes = TextMeasurer.attributes(font: font, alignment: alignment.explicit ?? .left)
             if let color { attributes[.foregroundColor] = color }
-            let storage = NSTextStorage(attributedString: NSAttributedString(string: text, attributes: attributes))
+            self.init(
+                attributed: NSAttributedString(string: text, attributes: attributes),
+                width: width,
+                fontSize: font.pointSize,
+                alignment: alignment
+            )
+        }
+
+        convenience init(_ text: String, width: CGFloat, style: NodeTextStyle, color: NSColor? = nil) {
+            let attributed = style.attributedString(for: text, alignment: style.alignment.explicit ?? .left, color: color)
+            self.init(attributed: attributed, width: width, fontSize: style.size, alignment: style.alignment)
+        }
+
+        private init(attributed: NSAttributedString, width: CGFloat, fontSize: CGFloat, alignment: NodeTextStyle.Alignment) {
+            self.alignment = alignment
+            self.lineHeight = fontSize * TextMeasurer.lineHeightRatio
+            let storage = NSTextStorage(attributedString: attributed)
             let manager = NSLayoutManager()
             let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
             container.lineFragmentPadding = 0
@@ -86,7 +100,7 @@ public enum TextLayout {
             }
             self.storage = storage
             self.manager = manager
-            prefersLeading = lineCount > 1 || text.contains(where: \.isNewline)
+            prefersLeading = lineCount > 1 || attributed.string.contains(where: \.isNewline)
         }
 
         func resolvedAlignment(topAligned: Bool) -> NSTextAlignment {

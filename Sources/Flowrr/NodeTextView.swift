@@ -1,4 +1,5 @@
 import AppKit
+import FlowrrKit
 
 /// 浮层文本编辑器：处理画布节点的文本输入与编辑命令。
 ///
@@ -14,6 +15,8 @@ final class NodeTextView: NSTextView {
     var onTextChange: ((String) -> Void)?
     var verticalCenter: CGFloat?
     var automaticallyAlignsText = true
+    var nodeTextStyle: NodeTextStyle?
+    var nodeTextScale: CGFloat = 1
     private let textUndoManager = UndoManager()
     private var compositionStart: (
         text: NSAttributedString, selection: NSRange, typing: [NSAttributedString.Key: Any]
@@ -29,9 +32,36 @@ final class NodeTextView: NSTextView {
     }
 
     private func updateAfterTextChange(adjustAlignment: Bool = true) {
+        applyNodeTextStyleAttributes()
         onTextChange?(string)
         if adjustAlignment { updateAlignment() }
         centerTextIfNeeded()
+    }
+
+    func applyNodeTextStyleAttributes() {
+        guard !hasMarkedText(), let style = nodeTextStyle, let textStorage else { return }
+        let upright = style.uprightFont(scale: nodeTextScale)
+        let uprightBaseline = TextMeasurer.centeredBaselineOffset(for: upright)
+        typingAttributes[.font] = upright
+        typingAttributes[.baselineOffset] = uprightBaseline
+        let fullRange = NSRange(location: 0, length: textStorage.length)
+        guard fullRange.length > 0 else { return }
+        textStorage.beginEditing()
+        textStorage.addAttribute(.font, value: upright, range: fullRange)
+        textStorage.addAttribute(.baselineOffset, value: uprightBaseline, range: fullRange)
+        if style.face.isItalic {
+            let italic = style.font(scale: nodeTextScale)
+            let italicBaseline = TextMeasurer.centeredBaselineOffset(for: italic)
+            let adjustBaseline = abs(italicBaseline - uprightBaseline) > 0.001
+            for run in style.runs(for: string) where run.isItalic {
+                let range = NSRange(run.range, in: string)
+                textStorage.addAttribute(.font, value: italic, range: range)
+                if adjustBaseline {
+                    textStorage.addAttribute(.baselineOffset, value: italicBaseline, range: range)
+                }
+            }
+        }
+        textStorage.endEditing()
     }
 
     // AppKit may call didChangeText or unmarkText again while handling marked text.

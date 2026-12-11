@@ -6,6 +6,7 @@ import XCTest
 final class NodeStyleAndLayerTests: XCTestCase {
     func testNodeStylesResizeAndRoundTripWithoutLosingOtherStyles() throws {
         var document = FlowDocument.starter
+        document.graph.nodes[0].text = "User"
         document.graph.nodes[0].style = [
             "custom": .bool(true),
             "app.flowrr.textStyle": .object(["extension": .string("preserved")])
@@ -31,6 +32,103 @@ final class NodeStyleAndLayerTests: XCTestCase {
         XCTAssertEqual(document, before)
         change.apply(to: &document)
         XCTAssertEqual(document.graph.node("n1")?.textStyle, node.textStyle)
+    }
+
+    func testChineseOnlyNodesRejectItalicAndKeepBold() throws {
+        var document = FlowDocument.starter
+        XCTAssertNil(GraphEditing.nodeTextStyleEdit(ids: ["n1"], in: document.graph, name: "Italic") {
+            $0.face = .italic
+        })
+
+        let boldEdit = try XCTUnwrap(GraphEditing.nodeTextStyleEdit(ids: ["n1"], in: document.graph, name: "BoldItalic") {
+            $0.face = .boldItalic
+        })
+        boldEdit.apply(to: &document)
+        XCTAssertEqual(document.graph.node("n1")?.textStyle.face, .bold)
+
+        // Live editor draft containing English can enable italic even before committing text.
+        let draftEdit = try XCTUnwrap(GraphEditing.nodeTextStyleEdit(
+            ids: ["n1"],
+            in: document.graph,
+            name: "DraftItalic",
+            effectiveText: { _ in "用户 User" }
+        ) {
+            $0.face = .boldItalic
+        })
+        draftEdit.apply(to: &document)
+        XCTAssertEqual(document.graph.node("n1")?.textStyle.face, .boldItalic)
+
+        // Continuing with pure Chinese clears italic automatically.
+        let continuation = try XCTUnwrap(GraphEditing.continuing(from: "n1", committing: "仅中文", sibling: false, in: document))
+        XCTAssertEqual(continuation.graph.node("n1")?.textStyle.face, .bold)
+    }
+
+    func testItalicAppliesOnlyToEnglishRunsInAttributesAndSVG() throws {
+        let italic = NodeTextStyle(size: 16, face: .italic)
+        let boldItalic = NodeTextStyle(size: 16, face: .boldItalic)
+
+        // Pure Chinese, CJK punctuation, and standalone digits stay completely upright.
+        for sample in ["提交订单", "第 1 步", "说明——备注……", "“重要”提示"] {
+            XCTAssertFalse(NodeTextStyle.containsEnglish(sample))
+            let attributed = italic.attributedString(for: sample, alignment: .center)
+            attributed.enumerateAttribute(.font, in: NSRange(location: 0, length: attributed.length)) { value, _, _ in
+                let font = value as? NSFont
+                XCTAssertFalse(font?.fontDescriptor.symbolicTraits.contains(.italic) ?? true, "Expected upright font for \(sample)")
+            }
+        }
+
+        // Mixed Chinese & English italicizes only English segments.
+        let mixed = "提交 Order 订单"
+        let runs = italic.runs(for: mixed).map { (String(mixed[$0.range]), $0.isItalic) }
+        XCTAssertEqual(runs.count, 3)
+        XCTAssertEqual(runs[0].0, "提交 ")
+        XCTAssertFalse(runs[0].1)
+        XCTAssertEqual(runs[1].0, "Order")
+        XCTAssertTrue(runs[1].1)
+        XCTAssertEqual(runs[2].0, " 订单")
+        XCTAssertFalse(runs[2].1)
+
+        let attributedMixed = boldItalic.attributedString(for: mixed, alignment: .center)
+        let nsMixed = mixed as NSString
+        let cnFont = try XCTUnwrap(attributedMixed.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        let enFont = try XCTUnwrap(attributedMixed.attribute(.font, at: nsMixed.range(of: "Order").location, effectiveRange: nil) as? NSFont)
+        XCTAssertTrue(cnFont.fontDescriptor.symbolicTraits.contains(.bold))
+        XCTAssertFalse(cnFont.fontDescriptor.symbolicTraits.contains(.italic))
+        XCTAssertTrue(enFont.fontDescriptor.symbolicTraits.contains(.bold))
+        XCTAssertTrue(enFont.fontDescriptor.symbolicTraits.contains(.italic))
+
+        // Punctuation and contractions edge cases.
+        let colonSample = "第 1 步: Submit"
+        let colonRuns = italic.runs(for: colonSample).map { (String(colonSample[$0.range]), $0.isItalic) }
+        XCTAssertEqual(colonRuns.map(\.0), ["第 1 步: ", "Submit"])
+        XCTAssertEqual(colonRuns.map(\.1), [false, true])
+
+        let curlyQuoteSample = "“Flowrr”工具"
+        let curlyRuns = italic.runs(for: curlyQuoteSample).map { (String(curlyQuoteSample[$0.range]), $0.isItalic) }
+        XCTAssertEqual(curlyRuns.map(\.0), ["“", "Flowrr", "”工具"])
+        XCTAssertEqual(curlyRuns.map(\.1), [false, true, false])
+
+        let contractionSample = "don’t stop"
+        let contractionRuns = italic.runs(for: contractionSample).map { (String(contractionSample[$0.range]), $0.isItalic) }
+        XCTAssertEqual(contractionRuns.map(\.0), ["don’t stop"])
+        XCTAssertEqual(contractionRuns.map(\.1), [true])
+
+        // SVG export never puts font-style="italic" on Chinese text, only on English runs.
+        var chineseDoc = FlowDocument.starter
+        chineseDoc.graph.nodes[0].text = "提交订单"
+        chineseDoc.graph.nodes[0].size = Size2(w: 180, h: 60)
+        chineseDoc.graph.nodes[0].textStyle = NodeTextStyle(size: 16, face: .italic)
+        let chineseSVG = SVGExporter.svg(document: chineseDoc)
+        XCTAssertFalse(chineseSVG.contains("font-style=\"italic\""))
+        XCTAssertTrue(chineseSVG.contains(">提交订单</text>"))
+
+        var mixedDoc = FlowDocument.starter
+        mixedDoc.graph.nodes[0].text = "提交 Order 订单"
+        mixedDoc.graph.nodes[0].size = Size2(w: 220, h: 60)
+        mixedDoc.graph.nodes[0].textStyle = NodeTextStyle(size: 16, face: .italic)
+        let mixedSVG = SVGExporter.svg(document: mixedDoc)
+        XCTAssertTrue(mixedSVG.contains(">提交 <tspan font-style=\"italic\">Order</tspan> 订单</text>"))
+        XCTAssertFalse(mixedSVG.contains("font-style=\"italic\" fill="))
     }
 
     func testStyledTextReachesLayoutAndVisualExports() throws {

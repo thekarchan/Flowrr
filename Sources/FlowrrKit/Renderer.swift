@@ -37,7 +37,7 @@ public enum Renderer {
             let style = node.textStyle
             let key = TextKey(text: node.text, width: width, color: color, style: style)
             if let block = blocks[key] { return block }
-            let block = TextLayout.Block(node.text, width: width, font: style.font(), alignment: style.alignment, color: color)
+            let block = TextLayout.Block(node.text, width: width, style: style, color: color)
             if blocks.count >= 4096 { blocks.removeAll(keepingCapacity: true) }
             blocks[key] = block
             return block
@@ -476,8 +476,7 @@ public enum Renderer {
             guard inset.width > 1, inset.height > 1 else { continue }
             let style = node.textStyle
             let block = cache?.block(for: node, width: inset.width, color: nodeText)
-                ?? TextLayout.Block(node.text, width: inset.width, font: style.font(),
-                                    alignment: style.alignment, color: nodeText)
+                ?? TextLayout.Block(node.text, width: inset.width, style: style, color: nodeText)
             let topAligned = node.effectiveShape.alignsLabelToTop
             let clipToOutline = !shapeOutline.isEmpty
             if clipToOutline, let context = NSGraphicsContext.current {
@@ -487,7 +486,7 @@ public enum Renderer {
             }
             if selectableText {
                 // AppKit serializes the character runs for correct PDF text extraction.
-                drawText(node.text, in: inset, font: style.font(), color: nodeText,
+                drawText(node.text, in: inset, style: style, color: nodeText,
                          alignment: block.resolvedAlignment(topAligned: topAligned), topAligned: topAligned)
             } else {
                 block.draw(in: inset, topAligned: topAligned)
@@ -655,7 +654,22 @@ public enum Renderer {
     ) {
         var attributes = TextMeasurer.attributes(font: font, alignment: alignment)
         attributes[.foregroundColor] = color
-        let string = NSAttributedString(string: text, attributes: attributes)
+        drawAttributedText(NSAttributedString(string: text, attributes: attributes), in: rect, topAligned: topAligned)
+    }
+
+    public static func drawText(
+        _ text: String,
+        in rect: CGRect,
+        style: NodeTextStyle,
+        color: NSColor,
+        alignment: NSTextAlignment,
+        topAligned: Bool = false
+    ) {
+        let string = style.attributedString(for: text, alignment: alignment, color: color)
+        drawAttributedText(string, in: rect, topAligned: topAligned)
+    }
+
+    private static func drawAttributedText(_ string: NSAttributedString, in rect: CGRect, topAligned: Bool) {
         let measured = string.boundingRect(
             with: CGSize(width: rect.width, height: .greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin]

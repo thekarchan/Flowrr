@@ -374,7 +374,7 @@
 "text.style.face" = "字形";
 "text.style.face.regular" = "標準";
 "text.style.face.bold" = "粗體";
-"text.style.face.italic" = "斜體";
+"text.style.face.italic" = "斜體（僅英文）";
 "text.style.face.boldItalic" = "粗斜體";
 "text.style.alignment" = "文字對齊";
 "text.style.alignment.automatic" = "自動";

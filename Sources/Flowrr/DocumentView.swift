@@ -29,7 +29,7 @@ struct DocumentView: View {
     @SceneStorage("showShapeLibrary") private var showShapeLibrary = true
     @SceneStorage("shapeLibraryWidth") private var shapeLibraryWidth = Double(ShapeLibraryView.defaultWidth)
     @State private var interactionHint: CanvasNSView.InteractionHint = .idle
-    @State private var isEditingNodeText = false
+    @State private var editingNodeState: CanvasNSView.EditingNodeState?
     @State private var showImportReport: Bool
     @State private var externalRevision: DocumentDiskState.Revision?
     @State private var showExternalChanges = false
@@ -637,7 +637,7 @@ struct DocumentView: View {
                     viewportChanged: updateViewport,
                     toggleGrid: { showGrid.toggle() },
                     interactionHintChanged: { interactionHint = $0 },
-                    editingTextChanged: { isEditingNodeText = $0 },
+                    editingNodeChanged: { editingNodeState = $0 },
                     feedback: showFeedback,
                     copySelection: { image in _ = copySelection(image: image, fromEditor: false) }
                 )
@@ -648,7 +648,8 @@ struct DocumentView: View {
                     let bar = FloatingActionBar(
                         flow: document.flow,
                         selection: selection,
-                        isEditingText: isEditingNodeText,
+                        editingNode: editingNodeState,
+                        liveText: { id in canvasActions.view?.liveEditingText(for: id) },
                         apply: applyCommand,
                         onCanvasIntent: { intent in
                             canvasActions.view?.perform(.canvas(intent))
@@ -700,7 +701,7 @@ struct DocumentView: View {
             )
             .animation(
                 reduceMotion ? .easeOut(duration: 0.14) : .spring(response: 0.22, dampingFraction: 0.88),
-                value: isEditingNodeText
+                value: editingNodeState != nil
             )
             Divider()
             canvasStatus
@@ -1040,7 +1041,7 @@ struct DocumentView: View {
         guard canvasSize.width > 0, canvasSize.height > 0 else { return nil }
         let selectedNodes = document.flow.graph.nodes.filter { selection.contains($0.id) }
         guard let first = selectedNodes.first else { return nil }
-        guard isEditingNodeText || selectedNodes.allSatisfy({ $0.effectiveShape.isTextShape }) else { return nil }
+        guard editingNodeState != nil || selectedNodes.allSatisfy({ $0.effectiveShape.isTextShape }) else { return nil }
         let docRect = selectedNodes.dropFirst().reduce(first.rect.cgRect) { $0.union($1.rect.cgRect) }
         let transform = CanvasTransform(zoom: CGFloat(viewport.zoom), pan: CGPoint(x: viewport.pan.x, y: viewport.pan.y))
         let origin = transform.viewPoint(docRect.origin)

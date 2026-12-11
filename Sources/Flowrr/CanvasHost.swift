@@ -60,7 +60,7 @@ struct CanvasHost: NSViewRepresentable {
     let viewportChanged: (ViewState) -> Void
     let toggleGrid: () -> Void
     let interactionHintChanged: (CanvasNSView.InteractionHint) -> Void
-    let editingTextChanged: (Bool) -> Void
+    let editingNodeChanged: (CanvasNSView.EditingNodeState?) -> Void
     let feedback: (String) -> Void
     let copySelection: (Bool) -> Void
 
@@ -96,7 +96,7 @@ struct CanvasHost: NSViewRepresentable {
         view.onEscapeOverlay = escapeOverlay
         view.onToggleGrid = toggleGrid
         view.onInteractionHintChange = interactionHintChanged
-        view.onEditingTextChange = editingTextChanged
+        view.onEditingNodeChange = editingNodeChanged
         view.onFeedback = feedback
         view.onCopySelection = copySelection
     }
