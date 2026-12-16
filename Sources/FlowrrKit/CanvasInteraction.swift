@@ -307,10 +307,11 @@ public enum CanvasInteraction {
         let selectedNodes = nodeIDs(in: rect, among: graph.nodes)
         let groups = GraphGrouping.bounds(in: graph).compactMap { rect.contains($0.value) ? $0.key : nil }
         let contents = GraphOperations.includingGroupContents(selectedNodes.union(groups), in: graph)
+        let routes = EdgeGeometry.polylines(in: graph)
         let edges = graph.edges.compactMap { edge -> String? in
             if contents.contains(edge.from.node), contents.contains(edge.to.node) { return edge.id }
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { return nil }
-            let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+            let points = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
             return !points.isEmpty && points.allSatisfy(rect.contains) ? edge.id : nil
         }
         return selectedNodes.union(groups).union(edges)

@@ -3,6 +3,7 @@ import AppKit
 /// 纯绘制：不依赖 NSView，可在任意 NSGraphicsContext 里跑（后续 PDF 导出复用）。
 public enum Renderer {
     public static let labelFontSize: CGFloat = 11
+    public static let edgeLabelLineSpacing: CGFloat = 2
     public static let cornerRadius: CGFloat = 8
     public static let textInset: CGFloat = 10
     public static let selectionDashPattern: [CGFloat] = [5, 3]
@@ -29,9 +30,18 @@ public enum Renderer {
 
         private var blocks: [TextKey: TextLayout.Block] = [:]
         private var edgeLayouts: [String: (key: EdgeLayoutKey, layout: EdgeLayout)] = [:]
+        private var graphRoutes: (hash: Int, routes: [String: [CGPoint]])?
         private var labels: [LabelKey: LabelLayout] = [:]
 
         public init() {}
+
+        fileprivate func routes(for graph: Graph) -> [String: [CGPoint]] {
+            let hash = Renderer.graphRoutingHash(for: graph)
+            if let cached = graphRoutes, cached.hash == hash { return cached.routes }
+            let computed = EdgeGeometry.polylines(in: graph)
+            graphRoutes = (hash, computed)
+            return computed
+        }
 
         fileprivate func block(for node: Node, width: CGFloat, color: NSColor) -> TextLayout.Block {
             let style = node.textStyle
@@ -43,16 +53,17 @@ public enum Renderer {
             return block
         }
 
-        fileprivate func edgeLayout(for edge: Edge, from source: Node, to target: Node) -> EdgeLayout {
+        fileprivate func edgeLayout(
+            for edge: Edge, from source: Node, to target: Node,
+            points: [CGPoint]
+        ) -> EdgeLayout {
             let key = EdgeLayoutKey(
-                source: source.rect, target: target.rect,
-                sourcePort: edge.from.port ?? .auto, targetPort: edge.to.port ?? .auto,
-                kind: edge.effectiveKind, arrow: edge.effectiveArrow, ornament: edge.ornament,
-                sourceShape: source.effectiveShape, targetShape: target.effectiveShape
+                points: points,
+                kind: edge.effectiveKind, arrow: edge.effectiveArrow, ornament: edge.ornament
             )
             if let cached = edgeLayouts[edge.id], cached.key == key { return cached.layout }
 
-            let layout = Renderer.makeEdgeLayout(edge, from: source, to: target)
+            let layout = Renderer.makeEdgeLayout(edge, from: source, to: target, points: points)
             if edgeLayouts.count >= 8192, edgeLayouts[edge.id] == nil {
                 edgeLayouts.removeAll(keepingCapacity: true)
             }
@@ -71,15 +82,10 @@ public enum Renderer {
     }
 
     private struct EdgeLayoutKey: Equatable {
-        let source: Rect2
-        let target: Rect2
-        let sourcePort: Port
-        let targetPort: Port
+        let points: [CGPoint]
         let kind: EdgeKind
         let arrow: ArrowStyle
         let ornament: EdgeOrnament?
-        let sourceShape: NodeShape
-        let targetShape: NodeShape
     }
 
     fileprivate struct EdgeLayout {
@@ -89,6 +95,41 @@ public enum Renderer {
         let endArrow: NSBezierPath?
         let labelPoint: CGPoint
         let endpoints: (source: CGPoint, target: CGPoint)
+        let hitBounds: CGRect
+    }
+
+    private static func graphRoutingHash(for graph: Graph) -> Int {
+        var hasher = Hasher()
+        hasher.combine(graph.nodes.count)
+        for node in graph.nodes {
+            hasher.combine(node.id)
+            hasher.combine(node.pos.x)
+            hasher.combine(node.pos.y)
+            hasher.combine(node.size.w)
+            hasher.combine(node.size.h)
+            hasher.combine(node.effectiveShape.rawValue)
+        }
+        hasher.combine(graph.edges.count)
+        for edge in graph.edges {
+            hasher.combine(edge.id)
+            hasher.combine(edge.from.node)
+            hasher.combine(edge.from.port?.rawValue ?? "")
+            hasher.combine(edge.to.node)
+            hasher.combine(edge.to.port?.rawValue ?? "")
+            hasher.combine(edge.effectiveKind.rawValue)
+            hasher.combine(edge.ornament?.rawValue ?? "")
+            hasher.combine(edge.label ?? "")
+            if let waypoints = edge.waypoints {
+                hasher.combine(waypoints.count)
+                for pt in waypoints {
+                    hasher.combine(pt.x)
+                    hasher.combine(pt.y)
+                }
+            } else {
+                hasher.combine(-1)
+            }
+        }
+        return hasher.finalize()
     }
 
     fileprivate struct LabelLayout {
@@ -186,10 +227,12 @@ public enum Renderer {
     ) -> CGRect {
         guard !branches.isEmpty else { return .null }
         let nodes = graph.nodesByID
+        let routes = cache.routes(for: graph)
         var bounds = CGRect.null
         for edge in graph.edges where branches[edge.id] != nil {
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
-            let layout = cache.edgeLayout(for: edge, from: from, to: to)
+            let pts = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+            let layout = cache.edgeLayout(for: edge, from: from, to: to, points: pts)
             let path = layout.blockCenterline ?? layout.stroke
             if !path.isEmpty { bounds = bounds.union(path.bounds) }
         }
@@ -213,9 +256,12 @@ public enum Renderer {
         }
         if !graph.edges.isEmpty {
             let nodes = graph.nodesByID
+            let routes = cache?.routes(for: graph) ?? EdgeGeometry.polylines(in: graph)
             for edge in graph.edges where selection.contains(edge.id) {
                 guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
-                let layout = cache?.edgeLayout(for: edge, from: from, to: to) ?? makeEdgeLayout(edge, from: from, to: to)
+                let pts = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+                let layout = cache?.edgeLayout(for: edge, from: from, to: to, points: pts)
+                    ?? makeEdgeLayout(edge, from: from, to: to, points: pts)
                 if !layout.stroke.isEmpty { bounds = bounds.union(layout.stroke.bounds) }
                 if let arrow = layout.startArrow, !arrow.isEmpty { bounds = bounds.union(arrow.bounds) }
                 if let arrow = layout.endArrow, !arrow.isEmpty { bounds = bounds.union(arrow.bounds) }
@@ -235,14 +281,22 @@ public enum Renderer {
         let flowDash: [CGFloat] = [7 / zoom, 5 / zoom]
         let flowPhase = -flowDistance.truncatingRemainder(dividingBy: 12) / zoom
         let selectionDash: [CGFloat] = selectionDashPattern.map { $0 / zoom }
+        let routes = cache?.routes(for: graph) ?? EdgeGeometry.polylines(in: graph)
         for edge in graph.edges {
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
-            let extent = EdgeGeometry.hitBounds(for: edge, from: from, to: to)
+            let pts = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+            let layout = cache?.edgeLayout(for: edge, from: from, to: to, points: pts)
+                ?? makeEdgeLayout(edge, from: from, to: to, points: pts)
             let labelCount = max(edge.label?.utf16.count ?? 0, edge.sourceLabel?.utf16.count ?? 0,
                                  edge.targetLabel?.utf16.count ?? 0)
-            let labelAllowance = CGFloat(labelCount) * labelFontSize
-            guard visible.intersects(extent.insetBy(dx: -labelAllowance, dy: labelCount > 0 ? -16 : 0)) else { continue }
-            let layout = cache?.edgeLayout(for: edge, from: from, to: to) ?? makeEdgeLayout(edge, from: from, to: to)
+            let labelLines = max(
+                edge.label?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0,
+                edge.sourceLabel?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0,
+                edge.targetLabel?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0
+            )
+            let labelAllowanceX = CGFloat(labelCount) * labelFontSize
+            let labelAllowanceY: CGFloat = labelLines > 0 ? CGFloat(labelLines) * (labelFontSize + edgeLabelLineSpacing + 6) : 0
+            guard visible.intersects(layout.hitBounds.insetBy(dx: -labelAllowanceX, dy: -labelAllowanceY)) else { continue }
             let selected = selection.contains(edge.id)
             let appearance = MermaidAppearance(style: edge.style)
             let width = appearance.width ?? 1.4
@@ -285,8 +339,9 @@ public enum Renderer {
     }
 
     public static func drawEdgePreview(_ edge: Edge, from source: Node, to target: Node,
+                                       obstacles: [Node] = [],
                                        color: NSColor, background: NSColor) {
-        let layout = makeEdgeLayout(edge, from: source, to: target)
+        let layout = makeEdgeLayout(edge, from: source, to: target, obstacles: obstacles)
         layout.stroke.setLineDash([6, 4], count: 2, phase: 0)
         drawEdgeStroke(layout, ornament: edge.ornament, color: color, background: background)
     }
@@ -309,8 +364,16 @@ public enum Renderer {
         }
     }
 
-    private static func makeEdgeLayout(_ edge: Edge, from source: Node, to target: Node) -> EdgeLayout {
-        let points = EdgeGeometry.polyline(for: edge, from: source, to: target)
+    private static func makeEdgeLayout(
+        _ edge: Edge, from source: Node, to target: Node, obstacles: [Node] = []
+    ) -> EdgeLayout {
+        let points = EdgeGeometry.polyline(for: edge, from: source, to: target, obstacles: obstacles)
+        return makeEdgeLayout(edge, from: source, to: target, points: points)
+    }
+
+    private static func makeEdgeLayout(
+        _ edge: Edge, from source: Node, to target: Node, points: [CGPoint]
+    ) -> EdgeLayout {
         let arrow = edge.effectiveArrow
         let trimmed = EdgeGeometry.trimmed(points, start: arrow == .both ? 6.8 : 0, end: arrow == .none ? 0 : 6.8)
         // A route always contains both endpoints, even when they coincide.
@@ -323,6 +386,7 @@ public enum Renderer {
         let dash = edge.ornament?.dash ?? []
         if !dash.isEmpty { stroke.setLineDash(dash, count: dash.count, phase: 0) }
         let label = EdgeGeometry.midpoint(of: points)
+        let bounds = EdgeGeometry.hitBounds(for: edge, points: points)
         return EdgeLayout(
             stroke: stroke,
             blockCenterline: block ? edgePath(for: trimmed) : nil,
@@ -333,7 +397,8 @@ public enum Renderer {
                 ? arrowOutline(at: last, direction: EdgeGeometry.direction(from: points[points.count - 2], to: last))
                 : nil,
             labelPoint: label,
-            endpoints: EdgeGeometry.endpointLabelPositions(points)
+            endpoints: EdgeGeometry.endpointLabelPositions(points),
+            hitBounds: bounds.isNull ? source.rect.cgRect.union(target.rect.cgRect) : bounds
         )
     }
 
@@ -397,9 +462,11 @@ public enum Renderer {
             let padding = (MermaidAppearance(style: node.style).width ?? 1) / 2 + (theme.nodeShadow == nil ? 0 : 6)
             bounds = bounds.union(node.rect.cgRect.insetBy(dx: -padding, dy: -padding))
         }
+        let routes = EdgeGeometry.polylines(in: graph)
         for edge in graph.edges {
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
-            let layout = makeEdgeLayout(edge, from: from, to: to)
+            let pts = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+            let layout = makeEdgeLayout(edge, from: from, to: to, points: pts)
             let width = (MermaidAppearance(style: edge.style).width ?? 1.4) / 2
             bounds = bounds.union(layout.stroke.bounds.insetBy(dx: -width, dy: -width))
             if let arrow = layout.startArrow { bounds = bounds.union(arrow.bounds) }
@@ -417,13 +484,39 @@ public enum Renderer {
         return bounds
     }
 
-    private static func makeLabelLayout(_ text: String, color: NSColor) -> LabelLayout {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: labelFontSize, weight: .medium),
-            .foregroundColor: color
+    public static func edgeLabelAttributes(color: NSColor, zoom: CGFloat = 1) -> [NSAttributedString.Key: Any] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineSpacing = edgeLabelLineSpacing * zoom
+        return [
+            .font: NSFont.systemFont(ofSize: labelFontSize * zoom, weight: .medium),
+            .foregroundColor: color,
+            .paragraphStyle: paragraph
         ]
-        let string = NSAttributedString(string: text, attributes: attributes)
-        return LabelLayout(text: string, size: string.size())
+    }
+
+    /// 测量连线标签尺寸（支持手动换行 `\n` 多行居中，画布绘制、命中检测与内联编辑共用）。
+    public static func edgeLabelSize(for text: String, zoom: CGFloat = 1) -> CGSize {
+        let content = text.isEmpty ? " " : (text.hasSuffix("\n") ? text + " " : text)
+        let string = NSAttributedString(string: content, attributes: edgeLabelAttributes(color: .labelColor, zoom: zoom))
+        let storage = NSTextStorage(attributedString: string)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(
+            size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        )
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        let used = layout.usedRect(for: container)
+        return CGSize(width: ceil(used.width), height: ceil(used.height))
+    }
+
+    private static func makeLabelLayout(_ text: String, color: NSColor) -> LabelLayout {
+        let string = NSAttributedString(string: text, attributes: edgeLabelAttributes(color: color))
+        return LabelLayout(text: string, size: edgeLabelSize(for: text))
     }
 
     private static func labelRect(_ size: CGSize, at point: CGPoint) -> CGRect {
@@ -439,7 +532,8 @@ public enum Renderer {
         let rect = labelRect(label.size, at: point)
         background.setFill()
         NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
-        label.text.draw(at: CGPoint(x: rect.minX + 4, y: rect.minY + 2))
+        let textRect = CGRect(x: rect.minX + 4, y: rect.minY + 2, width: label.size.width, height: label.size.height)
+        label.text.draw(with: textRect, options: [.usesLineFragmentOrigin, .usesFontLeading])
     }
 
     // MARK: 节点

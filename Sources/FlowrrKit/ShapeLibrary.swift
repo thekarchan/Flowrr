@@ -54,6 +54,14 @@ public extension NodeShape {
         }
     }
 
+    /// 文本驱动尺寸变化时是否固定左边界向右延伸（文本、文本框、列表与注释/标注类图形）。
+    var anchorsLeadingOnTextResize: Bool {
+        switch self {
+        case .text, .textBox, .list, .listItem, .note, .foldedNote, .wedgeCallout: true
+        default: false
+        }
+    }
+
     static func libraryShapes(in category: ShapeCategory) -> [NodeShape] {
         switch category {
         case .basic: [.rect, .roundRect, .ellipse, .square, .circle, .triangle, .cloud, .cube, .trapezoid]
@@ -64,7 +72,7 @@ public extension NodeShape {
         case .logic: [.orGate, .andGate]
         case .annotations:
             [.text, .textBox, .foldedNote, .note, .wedgeCallout, .actor, .container,
-             .verticalContainer, .horizontalContainer, .list, .listItem]
+             .verticalContainer, .horizontalContainer, .list]
         }
     }
 
@@ -82,7 +90,7 @@ public extension NodeShape {
     var placementSize: Size2 {
         switch self {
         case .square, .circle, .database, .foldedNote, .card: Size2(w: 88, h: 88)
-        case .diamond: Size2(w: 140, h: 76)
+        case .diamond: Size2(w: 116, h: 58)
         case .tape: Size2(w: 128, h: 88)
         case .actor: Size2(w: 88, h: 136)
         case .offPage, .merge, .triangle, .orGate, .andGate: Size2(w: 100, h: 72)

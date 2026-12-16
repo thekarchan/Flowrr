@@ -321,4 +321,139 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertEqual(snapped.width.truncatingRemainder(dividingBy: CanvasInteraction.gridStep), 0)
         XCTAssertEqual(snapped.height.truncatingRemainder(dividingBy: CanvasInteraction.gridStep), 0)
     }
+
+    func testSameSideEastToEastConnectorRoutesOutwardAndAvoidsIntermediateNodes() {
+        // 复现用户场景：上方菱形右侧端口 -> 下方较窄结束节点右侧端口，中间有更宽的菱形和矩形节点。
+        let topDiamond = Node(
+            id: "n1", type: .decision, shape: .diamond, text: "病史是否有调整？",
+            pos: Vec2(x: 100, y: 100), size: Size2(w: 200, h: 80)
+        )
+        let widerMidDiamond = Node(
+            id: "n2", type: .decision, shape: .diamond, text: "是否创建修改任务？",
+            pos: Vec2(x: 80, y: 240), size: Size2(w: 240, h: 90)
+        )
+        let midProcess = Node(
+            id: "n3", type: .process, text: "创建重签任务提醒",
+            pos: Vec2(x: 130, y: 380), size: Size2(w: 140, h: 48)
+        )
+        let endNode = Node(
+            id: "n4", type: .actor, shape: .stadium, text: "结束",
+            pos: Vec2(x: 160, y: 500), size: Size2(w: 80, h: 40)
+        )
+        let edge = Edge(id: "e1", from: Endpoint(node: "n1", port: .e), to: Endpoint(node: "n4", port: .e))
+        let allNodes = [topDiamond, widerMidDiamond, midProcess, endNode]
+
+        let points = EdgeGeometry.polyline(for: edge, from: topDiamond, to: endNode, obstacles: allNodes)
+        XCTAssertEqual(points.count, 4)
+        // 第一段必须向右走出，而不是往回穿入菱形内部
+        XCTAssertGreaterThan(points[1].x, points[0].x)
+        XCTAssertEqual(points[1].y, points[0].y, accuracy: 0.01)
+        // 垂直走廊必须完全避开中间最宽菱形（maxX = 320）
+        XCTAssertGreaterThan(points[1].x, widerMidDiamond.rect.cgRect.maxX)
+        XCTAssertEqual(points[1].x, points[2].x, accuracy: 0.01)
+        // 末段必须从右侧向左进入结束节点的东端口
+        XCTAssertGreaterThan(points[2].x, points[3].x)
+        XCTAssertEqual(points[2].y, points[3].y, accuracy: 0.01)
+        // hitBounds 必须覆盖绕行后的外侧线段
+        let bounds = EdgeGeometry.hitBounds(for: edge, points: points)
+        XCTAssertTrue(bounds.contains(CGPoint(x: points[1].x, y: 300)))
+    }
+
+    func testStraightVerticalConnectorDetoursAroundIntermediateObstacle() {
+        let top = Node(id: "n1", type: .process, text: "A", pos: Vec2(x: 100, y: 0), size: Size2(w: 100, h: 40))
+        let middle = Node(id: "n2", type: .process, text: "B", pos: Vec2(x: 90, y: 120), size: Size2(w: 120, h: 40))
+        let bottom = Node(id: "n3", type: .process, text: "C", pos: Vec2(x: 100, y: 240), size: Size2(w: 100, h: 40))
+        let edge = Edge(id: "e1", from: Endpoint(node: "n1", port: .s), to: Endpoint(node: "n3", port: .n))
+
+        let points = EdgeGeometry.polyline(for: edge, from: top, to: bottom, obstacles: [top, middle, bottom])
+        XCTAssertEqual(points.count, 6)
+        let corridorX = points[2].x
+        XCTAssertTrue(corridorX > middle.rect.cgRect.maxX || corridorX < middle.rect.cgRect.minX)
+    }
+
+    func testManualEdgeSegmentDraggingPersistsWaypointsAndStaysOrthogonal() throws {
+        let top = Node(id: "n1", type: .decision, shape: .diamond, text: "判断",
+                       pos: Vec2(x: 100, y: 100), size: Size2(w: 160, h: 80))
+        let bottom = Node(id: "n2", type: .actor, shape: .stadium, text: "结束",
+                          pos: Vec2(x: 140, y: 340), size: Size2(w: 80, h: 40))
+        var edge = Edge(id: "e1", from: Endpoint(node: "n1", port: .e), to: Endpoint(node: "n2", port: .e))
+
+        let initial = EdgeGeometry.polyline(for: edge, from: top, to: bottom)
+        let segments = EdgeGeometry.draggableSegments(for: edge, points: initial)
+        XCTAssertEqual(segments.count, 1)
+        XCTAssertEqual(segments[0].orientation, .vertical)
+
+        let hit = EdgeGeometry.segmentHit(at: segments[0].midpoint, for: edge, points: initial, tolerance: 6)
+        XCTAssertEqual(hit, segments[0])
+
+        let dragged = EdgeGeometry.waypointsByDraggingSegment(
+            segments[0].segmentIndex, in: initial, fromPort: .e, toPort: .e, to: CGPoint(x: 420, y: 220)
+        )
+        edge.waypoints = dragged
+        XCTAssertEqual(edge.waypoints, dragged)
+
+        // 拖拽后路径中段位于 x = 420
+        let routed = EdgeGeometry.polyline(for: edge, from: top, to: bottom)
+        XCTAssertEqual(routed.count, 4)
+        XCTAssertEqual(routed[1].x, 420, accuracy: 0.01)
+        XCTAssertEqual(routed[2].x, 420, accuracy: 0.01)
+
+        // 移动终点节点后，手动走廊仍停留在 x = 420 且与新端点保持正交
+        var movedBottom = bottom
+        movedBottom.pos.y = 400
+        let afterMove = EdgeGeometry.polyline(for: edge, from: top, to: movedBottom)
+        XCTAssertEqual(afterMove[1].x, 420, accuracy: 0.01)
+        XCTAssertEqual(afterMove[2].x, 420, accuracy: 0.01)
+        XCTAssertEqual(afterMove[2].y, afterMove[3].y, accuracy: 0.01)
+
+        // 反转连线时 waypoints 顺序随之反转
+        let graph = Graph(nodes: [top, bottom], edges: [edge])
+        let reversed = try XCTUnwrap(GraphEditing.reverseEdgeEdit(id: "e1", in: graph, name: "Reverse"))
+        XCTAssertEqual(reversed.after.edges[0].waypoints, Array(dragged.reversed()))
+
+        // 同时平移起止节点时，waypoints 同步平移
+        let movedBoth = GraphOperations.movingManually(
+            ["n1": Vec2(x: 120, y: 110), "n2": Vec2(x: 160, y: 350)], in: graph
+        )
+        XCTAssertEqual(movedBoth.edges[0].waypoints?[0].x, dragged[0].x + 20)
+        XCTAssertEqual(movedBoth.edges[0].waypoints?[0].y, dragged[0].y + 10)
+    }
+
+    func testDraggingTwoPointOrthogonalEdgeCreatesDetourWaypoints() {
+        let points = [CGPoint(x: 150, y: 40), CGPoint(x: 150, y: 240)]
+        let waypoints = EdgeGeometry.waypointsByDraggingSegment(
+            0, in: points, fromPort: .s, toPort: .n, to: CGPoint(x: 260, y: 140)
+        )
+        XCTAssertEqual(waypoints.count, 4)
+        XCTAssertEqual(waypoints[1].x, 260, accuracy: 0.01)
+        XCTAssertEqual(waypoints[2].x, 260, accuracy: 0.01)
+    }
+
+    func testParallelSameSideConnectorsSeparateIntoNestedLanesWithoutCrowding() throws {
+        let d1 = Node(id: "n1", type: .decision, shape: .diamond, text: "病史是否有调整？",
+                      pos: Vec2(x: 100, y: 100), size: Size2(w: 180, h: 65))
+        let d2 = Node(id: "n2", type: .decision, shape: .diamond, text: "是否创建修改任务？",
+                      pos: Vec2(x: 90, y: 220), size: Size2(w: 200, h: 65))
+        let d3 = Node(id: "n3", type: .decision, shape: .diamond, text: "是否已存在提醒任务？",
+                      pos: Vec2(x: 82, y: 340), size: Size2(w: 216, h: 65))
+        let p1 = Node(id: "n4", type: .process, text: "创建重签任务提醒",
+                      pos: Vec2(x: 120, y: 460), size: Size2(w: 140, h: 36.5))
+        let end = Node(id: "n5", type: .actor, shape: .stadium, text: "结束",
+                       pos: Vec2(x: 150, y: 620), size: Size2(w: 80, h: 36.5))
+
+        let eLong = Edge(id: "e1", from: Endpoint(node: "n1", port: .e), to: Endpoint(node: "n5", port: .e), label: "否")
+        let eMid = Edge(id: "e2", from: Endpoint(node: "n2", port: .e), to: Endpoint(node: "n5", port: .e))
+        let eShort = Edge(id: "e3", from: Endpoint(node: "n3", port: .e), to: Endpoint(node: "n4", port: .e), label: "是，更新任务")
+        let graph = Graph(nodes: [d1, d2, d3, p1, end], edges: [eLong, eMid, eShort])
+
+        let routes = EdgeGeometry.polylines(in: graph)
+        let rShort = try XCTUnwrap(routes["e3"])
+        let rMid = try XCTUnwrap(routes["e2"])
+        let rLong = try XCTUnwrap(routes["e1"])
+
+        // 三条同侧平行引线必须清晰分道，且短跨度在内侧、长跨度在外侧（避免交叉）
+        XCTAssertGreaterThan(rShort[1].x, d3.rect.cgRect.maxX)
+        XCTAssertGreaterThanOrEqual(rMid[1].x - rShort[1].x, 24)
+        XCTAssertGreaterThanOrEqual(rLong[1].x - rMid[1].x, 24)
+    }
 }

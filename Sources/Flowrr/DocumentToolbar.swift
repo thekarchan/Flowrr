@@ -93,6 +93,8 @@ struct DocumentToolbar: NSViewRepresentable {
         private weak var window: NSWindow?
         private var previousToolbar: NSToolbar?
         private var previousTitleVisibility: NSWindow.TitleVisibility = .visible
+        private var titleVisibilityObservation: NSKeyValueObservation?
+        private var isDetaching = false
 
         private lazy var toolbar: NSToolbar = {
             let toolbar = NSToolbar(identifier: "Flowrr.DocumentToolbar")
@@ -109,21 +111,40 @@ struct DocumentToolbar: NSViewRepresentable {
 
         func attach(to window: NSWindow?) {
             guard self.window !== window else { return }
+            titleVisibilityObservation?.invalidate()
+            titleVisibilityObservation = nil
             if let former = self.window, former.toolbar === toolbar {
+                isDetaching = true
                 former.toolbar = previousToolbar
                 former.titleVisibility = previousTitleVisibility
+                isDetaching = false
             }
             self.window = window
             previousToolbar = window?.toolbar
             if let window {
                 previousTitleVisibility = window.titleVisibility
+                window.toolbarStyle = .unified
                 window.titleVisibility = .hidden
                 window.toolbar = toolbar
+                // SwiftUI 的 .navigationTitle / DocumentGroup 更新可能会重新把 titleVisibility 改回 .visible，
+                // 这里监听并在绑定期间强制保持隐藏，避免左侧出现重复标题。
+                titleVisibilityObservation = window.observe(\.titleVisibility, options: [.new]) { [weak self] observed, _ in
+                    guard let self, !self.isDetaching, self.window === observed, observed.toolbar === self.toolbar,
+                          observed.titleVisibility != .hidden else { return }
+                    observed.titleVisibility = .hidden
+                }
             }
+        }
+
+        deinit {
+            titleVisibilityObservation?.invalidate()
         }
 
         func update(_ state: State, send: @escaping (Action) -> Void) {
             self.send = send
+            if let window, window.toolbar === toolbar, window.titleVisibility != .hidden {
+                window.titleVisibility = .hidden
+            }
             guard state != self.state else { return }
             let oldState = self.state
             self.state = state
@@ -174,6 +195,7 @@ struct DocumentToolbar: NSViewRepresentable {
             switch identifier {
             case Item.shapeLibrary:
                 let item = NSToolbarItem(itemIdentifier: identifier)
+                item.isNavigational = true
                 item.target = self
                 item.action = #selector(toggleShapeLibrary)
                 configureShapeLibrary(item)

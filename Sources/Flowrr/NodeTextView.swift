@@ -3,7 +3,7 @@ import FlowrrKit
 
 /// 浮层文本编辑器：处理画布节点的文本输入与编辑命令。
 ///
-/// 按键语义（PRD §8.4）：
+/// 按键语义：
 /// - Esc：组合中交给输入法取消组合，否则提交
 /// - Enter：组合中交给输入法上屏，否则提交
 /// - ⌘Enter：强制提交（绕开输入法组合态）
@@ -117,6 +117,11 @@ final class NodeTextView: NSTextView {
         // ⌘Return：强制提交，即使正在组合
         if modifiers == .command, event.keyCode == 36 || event.keyCode == 76 {
             onCommit?()
+            return
+        }
+        // ⇧Return / ⌥Return：插入换行
+        if !hasMarkedText(), (modifiers == .shift || modifiers == .option), event.keyCode == 36 || event.keyCode == 76 {
+            super.insertNewline(nil)
             return
         }
         if event.keyCode == 48, modifiers.isEmpty || modifiers == .shift {

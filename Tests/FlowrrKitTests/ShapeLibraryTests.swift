@@ -4,11 +4,12 @@ import XCTest
 @testable import FlowrrKit
 
 final class ShapeLibraryTests: XCTestCase {
-    private let shapes = ShapeCategory.allCases.flatMap { NodeShape.libraryShapes(in: $0) }
+    private let galleryShapes = NodeShape.allCases
 
-    func testCatalogListsEveryShapeOnce() {
-        XCTAssertEqual(Set(shapes), Set(NodeShape.allCases))
-        XCTAssertEqual(shapes.count, 40)
+    func testCatalogListsEveryShapeExceptListItemOnce() {
+        let shapes = ShapeLibrarySection.allCases.flatMap(\.shapes)
+        XCTAssertEqual(Set(shapes), Set(NodeShape.allCases).subtracting([.listItem]))
+        XCTAssertEqual(shapes.count, 39)
         XCTAssertEqual(ShapeCategory.allCases, [.basic, .flowchart, .logic, .annotations])
         XCTAssertEqual(ShapeLibrarySection.allCases.map(\.id), ["basic", "flowchart", "logic", "annotations"])
 
@@ -195,7 +196,7 @@ final class ShapeLibraryTests: XCTestCase {
         }
         XCTAssertTrue(markdown.contains("stroke-dasharray:6 4"))
         XCTAssertTrue(markdown.contains("curve: basis"))
-        let actorIndex = try XCTUnwrap(shapes.firstIndex(of: .actor)) + 1
+        let actorIndex = try XCTUnwrap(galleryShapes.firstIndex(of: .actor)) + 1
         XCTAssertTrue(markdown.contains("n\(actorIndex)([\"N\(actorIndex)\"])"))
         let png = try Exporter.png(document: document, options: ExportOptions(scale: 1))
         XCTAssertNotNil(NSBitmapImageRep(data: png))
@@ -229,7 +230,7 @@ final class ShapeLibraryTests: XCTestCase {
     }
 
     private func gallery() -> FlowDocument {
-        let nodes = shapes.enumerated().map { index, shape in
+        let nodes = galleryShapes.enumerated().map { index, shape in
             Node(id: "n\(index + 1)", type: shape.placementType, shape: shape, text: "N\(index + 1)",
                  pos: Vec2(x: Double(index % 5) * 265, y: Double(index / 5) * 190),
                  size: shape.placementSize)

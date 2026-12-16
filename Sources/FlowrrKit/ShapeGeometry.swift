@@ -233,7 +233,7 @@ public extension NodeShape {
     func labelArea(in rect: CGRect) -> CGRect {
         let unit: CGRect
         switch self {
-        case .diamond: unit = CGRect(x: 0.20, y: 0.24, width: 0.60, height: 0.52)
+        case .diamond: unit = CGRect(x: 0.155, y: 0.22, width: 0.69, height: 0.56)
         case .ellipse: unit = CGRect(x: 0.14, y: 0.14, width: 0.72, height: 0.72)
         case .circle:
             let side = min(rect.width, rect.height)

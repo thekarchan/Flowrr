@@ -47,7 +47,7 @@ public enum GraphEditing {
             if after.size != before.size || after.face != before.face {
                 let measured = TextMeasurer.measure(text: node.text, for: node)
                 let newSize = Size2(w: max(node.size.w, measured.w), h: max(node.size.h, measured.h))
-                node.pos = TextMeasurer.centeredResizePosition(from: node.pos, oldSize: node.size, newSize: newSize)
+                node.pos = TextMeasurer.textResizePosition(for: node, from: node.pos, oldSize: node.size, newSize: newSize)
                 node.size = newSize
             }
             updated.nodes[index] = node
@@ -63,6 +63,9 @@ public enum GraphEditing {
         updated.edges[index].to = edge.from
         updated.edges[index].sourceLabel = edge.targetLabel
         updated.edges[index].targetLabel = edge.sourceLabel
+        if let waypoints = edge.waypoints {
+            updated.edges[index].waypoints = Array(waypoints.reversed())
+        }
         return GraphEdit(name: name, before: graph, after: updated)
     }
 

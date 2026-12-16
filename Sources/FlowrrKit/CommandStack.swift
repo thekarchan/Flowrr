@@ -1,6 +1,6 @@
 import Foundation
 
-/// 可撤销命令。文本与画布共用同一条栈（PRD §7.8）。
+/// 可撤销命令。文本与画布共用同一条栈。
 public protocol EditCommand {
     var name: String { get }
     func apply(to document: inout FlowDocument)
@@ -138,30 +138,29 @@ public struct SetNodeText: EditCommand {
     }
 
     public func apply(to document: inout FlowDocument) {
-        Self.set(
+        set(
             document: &document,
-            nodeID: nodeID,
             text: newText,
             size: newSize,
-            deltaX: -TextMeasurer.centeredResizeOffset(from: oldSize, to: newSize)
+            direction: -1
         )
     }
 
     public func revert(in document: inout FlowDocument) {
-        Self.set(
+        set(
             document: &document,
-            nodeID: nodeID,
             text: oldText,
             size: oldSize,
-            deltaX: TextMeasurer.centeredResizeOffset(from: oldSize, to: newSize)
+            direction: 1
         )
     }
 
-    private static func set(
-        document: inout FlowDocument, nodeID: String, text: String, size: Size2, deltaX: Double
+    private func set(
+        document: inout FlowDocument, text: String, size: Size2, direction: Double
     ) {
         guard let index = document.graph.nodes.firstIndex(where: { $0.id == nodeID }) else { return }
-        document.graph.nodes[index].pos.x += deltaX
+        let offset = TextMeasurer.textResizeOffset(for: document.graph.nodes[index], from: oldSize, to: newSize)
+        document.graph.nodes[index].pos.x += direction * offset
         document.graph.nodes[index].text = text
         document.graph.nodes[index].size = size
     }
@@ -195,11 +194,23 @@ public enum GraphOperations {
         _ positions: [String: Vec2], groupBounds: [String: Rect2] = [:], in graph: Graph
     ) -> Graph {
         var result = graph
+        var deltas: [String: Vec2] = [:]
         for index in result.nodes.indices {
             let node = result.nodes[index]
             guard let position = positions[node.id], position != node.pos else { continue }
+            deltas[node.id] = position - node.pos
             result.nodes[index].pos = position
             result.nodes[index].pinned = true
+        }
+        if !deltas.isEmpty {
+            for index in result.edges.indices {
+                guard let waypoints = result.edges[index].waypoints,
+                      let fromDelta = deltas[result.edges[index].from.node],
+                      let toDelta = deltas[result.edges[index].to.node],
+                      abs(fromDelta.x - toDelta.x) < 0.01,
+                      abs(fromDelta.y - toDelta.y) < 0.01 else { continue }
+                result.edges[index].waypoints = waypoints.map { ($0 + fromDelta).quantized() }
+            }
         }
         if !groupBounds.isEmpty {
             for index in result.groups.indices {

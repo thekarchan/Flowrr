@@ -79,6 +79,8 @@
 "原文件超过 1 MiB，已记录文件名和 SHA-256。" = "The source exceeds 1 MiB. Its filename and SHA-256 were recorded.";
 "双向" = "Both Ends";
 "反转连线" = "Reverse Connector";
+"调整连线路径" = "Adjust Connector Path";
+"重置连线路径" = "Reset Connector Path";
 "发起付款" = "Start Payment";
 "取消" = "Cancel";
 "取消分组" = "Ungroup";

@@ -21,10 +21,14 @@ final class DocumentToolbarTests: XCTestCase {
         let toolbar = try XCTUnwrap(window.toolbar)
         let library = try XCTUnwrap(toolbar.items.first)
         XCTAssertEqual(library.itemIdentifier.rawValue, "Flowrr.ShapeLibrary")
+        XCTAssertTrue(library.isNavigational, "侧边栏按钮应固定在工具栏最左侧导航区")
         XCTAssertEqual(library.label, FlowrrStrings.text("library.hide", language: .english))
         let identifiers = toolbar.items.map(\.itemIdentifier.rawValue)
         let title = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "Flowrr.DocumentTitle" })
         XCTAssertFalse(identifiers.contains("Flowrr.Inspector"))
+        XCTAssertEqual(window.titleVisibility, .hidden)
+        // 即使 SwiftUI 更新重新将 titleVisibility 设为 .visible，也应自动保持隐藏
+        window.titleVisibility = .visible
         XCTAssertEqual(window.titleVisibility, .hidden)
         XCTAssertEqual(toolbar.centeredItemIdentifiers.map(\.rawValue), ["Flowrr.DocumentTitle"])
         XCTAssertEqual(title.label, "Example")

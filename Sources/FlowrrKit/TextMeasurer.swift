@@ -11,6 +11,11 @@ public struct TextWidthLimits: Equatable {
 }
 
 public extension Node {
+    /// 文本输入或字号变化引起宽度改变时，是否固定左边界向右延伸。
+    var anchorsLeadingOnTextResize: Bool {
+        effectiveShape.anchorsLeadingOnTextResize || textStyle.alignment == .left
+    }
+
     var textWidthLimits: TextWidthLimits {
         get {
             guard case .object(let fields) = style?["app.flowrr.textWidth"] else { return TextWidthLimits() }
@@ -26,7 +31,7 @@ public extension Node {
     }
 }
 
-/// 文本测量：布局、命中检测、导出共用同一套结果（PRD §8.1–8.3）。
+/// 文本测量：布局、命中检测、导出共用同一套结果。
 ///
 /// 用 `NSLayoutManager` 而不是 `boundingRect`，因为中文断行、行首禁则由 Core Text 处理，
 /// 与屏幕上 NSTextView 的行为一致。
@@ -174,7 +179,7 @@ public enum TextMeasurer {
         }
 
         let innerHeight = Self.height(for: text, width: max(1, width * areaWidth), style: style)
-        let baseMinHeight = shape == .diamond ? max(minimum.h, 68) : minimum.h
+        let baseMinHeight = shape == .diamond ? max(minimum.h, 58) : minimum.h
         let minHeight = mode == .fixed ? max(baseMinHeight, node.size.h) : baseMinHeight
         let height = max(minHeight, innerHeight / areaHeight)
         if shape == .square || shape == .circle {
@@ -207,6 +212,20 @@ public enum TextMeasurer {
     /// 文本驱动尺寸变化时，保持水平中心不变的新位置（y 锚定顶部）。
     public static func centeredResizePosition(from oldPos: Vec2, oldSize: Size2, newSize: Size2) -> Vec2 {
         Vec2(x: oldPos.x - centeredResizeOffset(from: oldSize, to: newSize), y: oldPos.y)
+    }
+
+    /// 文本驱动尺寸变化时的水平左移量（量化到 0.5pt，保证撤销精确可逆）。
+    /// 文本/注释类图形与左对齐节点固定左边界向右延伸（偏移为 0），其余节点保持水平中心不变。
+    public static func textResizeOffset(for node: Node, from oldSize: Size2, to newSize: Size2) -> Double {
+        if node.anchorsLeadingOnTextResize {
+            return 0
+        }
+        return centeredResizeOffset(from: oldSize, to: newSize)
+    }
+
+    /// 文本驱动尺寸变化时的新位置（y 锚定顶部）。
+    public static func textResizePosition(for node: Node, from oldPos: Vec2, oldSize: Size2, newSize: Size2) -> Vec2 {
+        Vec2(x: oldPos.x - textResizeOffset(for: node, from: oldSize, to: newSize), y: oldPos.y)
     }
 
     // MARK: 私有

@@ -95,6 +95,13 @@ final class CanvasNSView: NSView {
             }
         }
     }
+    private var hoveredEdgeSegmentOrientation: EdgeGeometry.SegmentOrientation? {
+        didSet {
+            if oldValue != hoveredEdgeSegmentOrientation {
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
     private var toolTracking: NSTrackingArea?
     private var hoveredID: String? {
         didSet {
@@ -152,6 +159,16 @@ final class CanvasNSView: NSView {
         case placeDrag(type: NodeType, shape: NodeShape?, origin: CGPoint, current: CGPoint, dragged: Bool)
         case connectDrag(sourceID: String, sourcePort: FlowrrKit.Port, currentPoint: CGPoint, snappedTargetID: String?, snappedPort: FlowrrKit.Port?)
         case reconnectEdge(edgeID: String, isStart: Bool, currentPoint: CGPoint, snappedTargetID: String?, snappedPort: FlowrrKit.Port?)
+        case dragEdgeSegment(
+            edgeID: String,
+            segmentIndex: Int,
+            initialPoints: [CGPoint],
+            fromPort: FlowrrKit.Port,
+            toPort: FlowrrKit.Port,
+            origin: CGPoint,
+            currentWaypoints: [Vec2]?,
+            dragged: Bool
+        )
         case marquee(start: CGPoint, original: Set<String>, additive: Bool, rect: CGRect)
         case pan(start: CGPoint, viewport: ViewState)
     }
@@ -164,12 +181,12 @@ final class CanvasNSView: NSView {
             if case .pan = pointerGesture { isPanning = true } else { isPanning = false }
             let wasResizing: Bool
             switch oldValue {
-            case .resize, .resizeGroup: wasResizing = true
+            case .resize, .resizeGroup, .dragEdgeSegment: wasResizing = true
             default: wasResizing = false
             }
             let isResizing: Bool
             switch pointerGesture {
-            case .resize, .resizeGroup: isResizing = true
+            case .resize, .resizeGroup, .dragEdgeSegment: isResizing = true
             default: isResizing = false
             }
             if wasPanning != isPanning || wasResizing != isResizing {
@@ -569,18 +586,26 @@ final class CanvasNSView: NSView {
                 } else {
                     preview.graph.edges[index].to = endpoint
                 }
+                preview.graph.edges[index].waypoints = nil
             } else {
                 // 未吸附到新节点时隐藏原边，避免与蓝色虚线重连预览重叠出现双箭头。
                 preview.graph.edges.remove(at: index)
             }
             modified = true
         }
+        if case .dragEdgeSegment(let edgeID, _, _, _, _, _, let currentWaypoints, true) = pointerGesture,
+           let index = preview.graph.edges.firstIndex(where: { $0.id == edgeID }) {
+            preview.graph.edges[index].waypoints = currentWaypoints
+            modified = true
+        }
         if let editingNodeID, let editingPreviewSize,
            let index = preview.graph.nodes.firstIndex(where: { $0.id == editingNodeID }),
            preview.graph.nodes[index].size != editingPreviewSize {
-            preview.graph.nodes[index].pos = TextMeasurer.centeredResizePosition(
-                from: preview.graph.nodes[index].pos,
-                oldSize: preview.graph.nodes[index].size,
+            let current = preview.graph.nodes[index]
+            preview.graph.nodes[index].pos = TextMeasurer.textResizePosition(
+                for: current,
+                from: current.pos,
+                oldSize: current.size,
                 newSize: editingPreviewSize
             )
             preview.graph.nodes[index].size = editingPreviewSize
@@ -1010,7 +1035,7 @@ final class CanvasNSView: NSView {
         if let anchor = placementAnchor(for: node) {
             let edge = Edge(id: "", from: Endpoint(node: anchor.id), to: Endpoint(node: node.id),
                             kind: options.defaultEdgeKind, arrow: options.defaultArrowStyle)
-            let points = EdgeGeometry.polyline(for: edge, from: anchor, to: node)
+            let points = EdgeGeometry.polyline(for: edge, from: anchor, to: node, obstacles: flow.graph.nodes)
             if points.count >= 2 {
                 let color = theme.selection.withAlphaComponent(0.85)
                 let trimmed = EdgeGeometry.trimmed(
@@ -1066,7 +1091,7 @@ final class CanvasNSView: NSView {
         guard let from = flow.graph.node(source), candidates.indices.contains(index),
               let to = flow.graph.node(candidates[index]) else { return }
         let edge = connection(id: "", from: source, to: to.id)
-        Renderer.drawEdgePreview(edge, from: from, to: to, color: theme.selection, background: theme.canvas)
+        Renderer.drawEdgePreview(edge, from: from, to: to, obstacles: flow.graph.nodes, color: theme.selection, background: theme.canvas)
 
         let ring = Renderer.nodeOutline(for: to, expansion: 3)
         ring.lineWidth = 2
@@ -1084,19 +1109,23 @@ final class CanvasNSView: NSView {
         flow.graph.nodes.last { Renderer.contains(point, in: $0, tolerance: 4 / transform.zoom) }
     }
 
+    private func edgePolyline(for edge: Edge, in graph: Graph) -> [CGPoint] {
+        if let cached = EdgeGeometry.polylines(in: graph)[edge.id] { return cached }
+        guard let from = graph.node(edge.from.node), let to = graph.node(edge.to.node) else { return [] }
+        return EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+    }
+
     private func edge(at point: CGPoint) -> Edge? {
         let nodes = flow.graph.nodesByID
+        let routes = EdgeGeometry.polylines(in: flow.graph)
         var closest: Edge?
         var distance = 7 / transform.zoom
         for edge in flow.graph.edges.reversed() {
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
-            let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+            let points = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: flow.graph.nodes)
             if let label = edge.label, !label.isEmpty {
                 let labelPoint = EdgeGeometry.labelPosition(for: edge, at: EdgeGeometry.midpoint(of: points))
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: Renderer.labelFontSize, weight: .medium)
-                ]
-                let size = NSAttributedString(string: label, attributes: attrs).size()
+                let size = Renderer.edgeLabelSize(for: label)
                 let labelRect = CGRect(
                     x: labelPoint.x - size.width / 2 - 6,
                     y: labelPoint.y - size.height / 2 - 4,
@@ -1105,7 +1134,7 @@ final class CanvasNSView: NSView {
                 )
                 if labelRect.contains(point) { return edge }
             }
-            guard EdgeGeometry.hitBounds(for: edge, from: from, to: to)
+            guard EdgeGeometry.hitBounds(for: edge, points: points)
                 .insetBy(dx: -distance, dy: -distance).contains(point) else { continue }
             let candidate = EdgeGeometry.distance(from: point, to: points)
             if candidate < distance {
@@ -1122,9 +1151,9 @@ final class CanvasNSView: NSView {
             return Renderer.nodeOutline(for: node, expansion: 2 / transform.zoom)
         }
         guard let edge = preview.graph.edges.first(where: { $0.id == id }),
-              let from = preview.graph.node(edge.from.node), let to = preview.graph.node(edge.to.node),
+              preview.graph.node(edge.from.node) != nil, preview.graph.node(edge.to.node) != nil,
               !selection.contains(id) else { return nil }
-        let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+        let points = edgePolyline(for: edge, in: preview.graph)
         guard let start = points.first else { return nil }
         let path = NSBezierPath()
         path.move(to: start)
@@ -1148,11 +1177,25 @@ final class CanvasNSView: NSView {
         let zoom = transform.zoom
         let lineWidth = 1.25 / zoom
 
-        // Selected edge endpoint handles
+        // Selected edge endpoint & segment drag handles
         if selection.count == 1, let id = selection.first,
            let edge = flow.graph.edges.first(where: { $0.id == id }),
-           let from = flow.graph.node(edge.from.node), let to = flow.graph.node(edge.to.node) {
-            let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+           flow.graph.node(edge.from.node) != nil, flow.graph.node(edge.to.node) != nil {
+            let points = edgePolyline(for: edge, in: flow.graph)
+            let segments = EdgeGeometry.draggableSegments(for: edge, points: points)
+            for segment in segments {
+                let mid = segment.midpoint
+                let pillW: CGFloat = (segment.orientation == .horizontal ? 14.0 : 5.0) / zoom
+                let pillH: CGFloat = (segment.orientation == .horizontal ? 5.0 : 14.0) / zoom
+                let corner = min(pillW, pillH) / 2
+                let rect = CGRect(x: mid.x - pillW / 2, y: mid.y - pillH / 2, width: pillW, height: pillH)
+                let pill = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
+                theme.canvas.setFill()
+                pill.fill()
+                theme.selection.setStroke()
+                pill.lineWidth = lineWidth
+                pill.stroke()
+            }
             if let start = points.first, let end = points.last {
                 let radius = 4.0 / zoom
                 for point in [start, end] {
@@ -1193,7 +1236,7 @@ final class CanvasNSView: NSView {
                     to: Endpoint(node: targetID, port: snappedPort ?? .auto),
                     kind: options.defaultEdgeKind, arrow: options.defaultArrowStyle
                 )
-                let points = EdgeGeometry.polyline(for: edge, from: source, to: target)
+                let points = EdgeGeometry.polyline(for: edge, from: source, to: target, obstacles: flow.graph.nodes)
                 drawDashedConnector(points: points, color: color)
                 let ring = Renderer.nodeOutline(for: target, expansion: 3 / transform.zoom)
                 ring.lineWidth = 1.5 / transform.zoom
@@ -1439,7 +1482,29 @@ final class CanvasNSView: NSView {
         guard let hit = node(at: point) else {
             if let edge = edge(at: point) {
                 selectItem(edge.id, additive: additive && event.clickCount == 1)
-                if event.clickCount >= 2 { beginEditing(edge: edge) }
+                if event.clickCount >= 2 {
+                    beginEditing(edge: edge)
+                } else if !additive,
+                          let from = flow.graph.node(edge.from.node),
+                          let to = flow.graph.node(edge.to.node) {
+                    let points = edgePolyline(for: edge, in: flow.graph)
+                    if let segment = EdgeGeometry.segmentHit(
+                        at: point, for: edge, points: points,
+                        tolerance: 7 / transform.zoom, endpointExclusion: 8 / transform.zoom
+                    ) {
+                        let ports = EdgeGeometry.resolvedPorts(for: edge, from: from, to: to)
+                        pointerGesture = .dragEdgeSegment(
+                            edgeID: edge.id,
+                            segmentIndex: segment.segmentIndex,
+                            initialPoints: points,
+                            fromPort: ports.from,
+                            toPort: ports.to,
+                            origin: point,
+                            currentWaypoints: edge.waypoints,
+                            dragged: false
+                        )
+                    }
+                }
                 return
             }
             if let group = groupTitle(at: point) ?? groupBorder(at: point) ?? selectedGroupInterior(at: point) {
@@ -1505,11 +1570,11 @@ final class CanvasNSView: NSView {
     private func startDirectHandleGesture(at point: CGPoint, priorHoveredID: String?) -> Bool {
         let hitRadius = 8.0 / transform.zoom
 
-        // 1. Selected edge endpoint handles
+        // 1. Selected edge endpoint handles & draggable orthogonal segments
         if selection.count == 1, let id = selection.first,
            let edge = flow.graph.edges.first(where: { $0.id == id }),
            let from = flow.graph.node(edge.from.node), let to = flow.graph.node(edge.to.node) {
-            let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+            let points = edgePolyline(for: edge, in: flow.graph)
             if let start = points.first, hypot(point.x - start.x, point.y - start.y) <= hitRadius {
                 pointerGesture = .reconnectEdge(edgeID: edge.id, isStart: true, currentPoint: point,
                                                 snappedTargetID: nil, snappedPort: nil)
@@ -1518,6 +1583,23 @@ final class CanvasNSView: NSView {
             if let end = points.last, hypot(point.x - end.x, point.y - end.y) <= hitRadius {
                 pointerGesture = .reconnectEdge(edgeID: edge.id, isStart: false, currentPoint: point,
                                                 snappedTargetID: nil, snappedPort: nil)
+                return true
+            }
+            if let segment = EdgeGeometry.segmentHit(
+                at: point, for: edge, points: points,
+                tolerance: 7 / transform.zoom, endpointExclusion: hitRadius
+            ) {
+                let ports = EdgeGeometry.resolvedPorts(for: edge, from: from, to: to)
+                pointerGesture = .dragEdgeSegment(
+                    edgeID: edge.id,
+                    segmentIndex: segment.segmentIndex,
+                    initialPoints: points,
+                    fromPort: ports.from,
+                    toPort: ports.to,
+                    origin: point,
+                    currentWaypoints: edge.waypoints,
+                    dragged: false
+                )
                 return true
             }
         }
@@ -1579,22 +1661,39 @@ final class CanvasNSView: NSView {
                 if let node = activeHandleNode,
                    let handle = CanvasInteraction.resizeHandle(at: point, for: node, zoom: transform.zoom) {
                     hoveredResizeHandle = handle
+                    hoveredEdgeSegmentOrientation = nil
                 } else if let hit = selectedGroupResizeHandle(at: point) {
                     hoveredResizeHandle = hit.handle
+                    hoveredEdgeSegmentOrientation = nil
+                } else if selection.count == 1, let id = selection.first,
+                          let edge = flow.graph.edges.first(where: { $0.id == id }),
+                          flow.graph.node(edge.from.node) != nil, flow.graph.node(edge.to.node) != nil {
+                    hoveredResizeHandle = nil
+                    let points = edgePolyline(for: edge, in: flow.graph)
+                    let hit = EdgeGeometry.segmentHit(
+                        at: point, for: edge, points: points,
+                        tolerance: 7 / transform.zoom, endpointExclusion: 8 / transform.zoom
+                    )
+                    hoveredEdgeSegmentOrientation = hit?.orientation
                 } else {
                     hoveredResizeHandle = nil
+                    hoveredEdgeSegmentOrientation = nil
                 }
             } else {
                 hoveredResizeHandle = nil
+                hoveredEdgeSegmentOrientation = nil
             }
         case .chooseConnectionSource:
             hoveredResizeHandle = nil
+            hoveredEdgeSegmentOrientation = nil
             hoveredID = node(at: point)?.id
         case .place:
             hoveredResizeHandle = nil
+            hoveredEdgeSegmentOrientation = nil
             setGhost(around: point)
         case .connect(let source, let candidates, let index):
             hoveredResizeHandle = nil
+            hoveredEdgeSegmentOrientation = nil
             if let target = node(at: point)?.id, let next = candidates.firstIndex(of: target), next != index {
                 mode = .connect(source: source, candidates: candidates, index: next)
                 needsDisplay = true
@@ -1605,6 +1704,7 @@ final class CanvasNSView: NSView {
     override func mouseExited(with event: NSEvent) {
         hoveredID = nil
         hoveredResizeHandle = nil
+        hoveredEdgeSegmentOrientation = nil
         updateRulerPointer(nil)
     }
 
@@ -1678,6 +1778,24 @@ final class CanvasNSView: NSView {
             pointerGesture = .reconnectEdge(
                 edgeID: edgeID, isStart: isStart, currentPoint: point,
                 snappedTargetID: snap?.node.id, snappedPort: snap?.port
+            )
+        case .dragEdgeSegment(let edgeID, let segmentIndex, let initialPoints, let fromPort, let toPort, let origin, _, let wasDragged):
+            let point = documentPoint(event)
+            let dragged = wasDragged || hypot(point.x - origin.x, point.y - origin.y) * viewState.zoom >= 3
+            guard dragged else { return }
+            let snapStep: CGFloat = options.snapToGrid ? CGFloat(CanvasInteraction.gridStep) : 0.5
+            let waypoints = EdgeGeometry.waypointsByDraggingSegment(
+                segmentIndex, in: initialPoints, fromPort: fromPort, toPort: toPort, to: point, snapStep: snapStep
+            )
+            pointerGesture = .dragEdgeSegment(
+                edgeID: edgeID,
+                segmentIndex: segmentIndex,
+                initialPoints: initialPoints,
+                fromPort: fromPort,
+                toPort: toPort,
+                origin: origin,
+                currentWaypoints: waypoints.isEmpty ? nil : waypoints,
+                dragged: true
             )
         case .marquee(let start, let original, let additive, _):
             let rect = CanvasInteraction.marquee(from: start, to: documentPoint(event))
@@ -1781,9 +1899,18 @@ final class CanvasNSView: NSView {
                     } else {
                         after.edges[index].to = endpoint
                     }
+                    after.edges[index].waypoints = nil
                     if after != flow.graph {
                         commitGraph(after, selecting: [edgeID], name: L("重连连线"))
                     }
+                }
+            }
+        case .dragEdgeSegment(let edgeID, _, _, _, _, _, let currentWaypoints, true):
+            if let index = flow.graph.edges.firstIndex(where: { $0.id == edgeID }) {
+                var after = flow.graph
+                after.edges[index].waypoints = currentWaypoints
+                if after != flow.graph {
+                    commitGraph(after, selecting: [edgeID], name: L("调整连线路径"))
                 }
             }
         case .marquee:
@@ -2205,8 +2332,8 @@ final class CanvasNSView: NSView {
                   let bounds = GraphGrouping.bounds(of: group, in: flow.graph) {
             revealBounds(bounds)
         } else if let edge = flow.graph.edges.first(where: { $0.id == id }),
-                  let from = flow.graph.node(edge.from.node), let to = flow.graph.node(edge.to.node) {
-            let mid = EdgeGeometry.midpoint(of: EdgeGeometry.polyline(for: edge, from: from, to: to))
+                  flow.graph.node(edge.from.node) != nil, flow.graph.node(edge.to.node) != nil {
+            let mid = EdgeGeometry.midpoint(of: edgePolyline(for: edge, in: flow.graph))
             revealBounds(CGRect(origin: mid, size: CGSize(width: 1, height: 1)))
         }
     }
@@ -2545,6 +2672,8 @@ final class CanvasNSView: NSView {
         let font = NSFont.systemFont(ofSize: Renderer.labelFontSize * transform.zoom, weight: weight)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = alignment
+        paragraph.lineBreakMode = .byWordWrapping
+        paragraph.lineSpacing = Renderer.edgeLabelLineSpacing * transform.zoom
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: color,
@@ -2572,7 +2701,7 @@ final class CanvasNSView: NSView {
         guard let from = flow.graph.node(edge.from.node), let to = flow.graph.node(edge.to.node) else { return }
         endEditingView(refocus: false)
 
-        let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+        let points = edgePolyline(for: edge, in: flow.graph)
         let labelPoint = EdgeGeometry.labelPosition(for: edge, at: EdgeGeometry.midpoint(of: points))
         revealBounds(CGRect(x: labelPoint.x - 36, y: labelPoint.y - 16, width: 72, height: 32))
 
@@ -2601,13 +2730,12 @@ final class CanvasNSView: NSView {
 
     private func applyEdgeEditorGeometry(for edge: Edge, text: String, to editor: NodeTextView) {
         guard let from = flow.graph.node(edge.from.node), let to = flow.graph.node(edge.to.node) else { return }
-        let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+        let points = edgePolyline(for: edge, in: flow.graph)
         let docPoint = EdgeGeometry.labelPosition(for: edge, at: EdgeGeometry.midpoint(of: points))
         let viewCenter = transform.viewPoint(docPoint)
         let zoom = transform.zoom
         let font = NSFont.systemFont(ofSize: Renderer.labelFontSize * zoom, weight: .medium)
-        let sample = text.isEmpty ? " " : text
-        let measured = NSAttributedString(string: sample, attributes: [.font: font]).size()
+        let measured = Renderer.edgeLabelSize(for: text, zoom: zoom)
         let padX: CGFloat = max(8, 8 * zoom)
         let padY: CGFloat = max(4, 4 * zoom)
         let minWidth: CGFloat = max(44, 44 * zoom)
@@ -2621,7 +2749,7 @@ final class CanvasNSView: NSView {
             width: width,
             height: height
         )
-        updateLabelEditor(editor, frame: frame, inset: NSSize(width: padX * 0.5, height: padY))
+        updateLabelEditor(editor, frame: frame, inset: NSSize(width: padX, height: padY))
     }
 
     private func beginEditing(group: Group) {
@@ -2697,7 +2825,7 @@ final class CanvasNSView: NSView {
     }
 
     private func applyEditorGeometry(for node: Node, text: String, size: Size2, to editor: NodeTextView) {
-        let pos = TextMeasurer.centeredResizePosition(from: node.pos, oldSize: node.size, newSize: size)
+        let pos = TextMeasurer.textResizePosition(for: node, from: node.pos, oldSize: node.size, newSize: size)
         let bounds = CGRect(x: pos.x, y: pos.y, width: size.w, height: size.h)
         let rect = node.effectiveShape.labelArea(in: bounds)
         let origin = transform.viewPoint(rect.origin)
@@ -2779,23 +2907,27 @@ final class CanvasNSView: NSView {
             let before = flow.graph
             var after = before
             if let index = after.nodes.firstIndex(where: { $0.id == nodeID }) {
-                after.nodes[index].pos = TextMeasurer.centeredResizePosition(
-                    from: after.nodes[index].pos,
-                    oldSize: after.nodes[index].size,
+                let current = after.nodes[index]
+                after.nodes[index].pos = TextMeasurer.textResizePosition(
+                    for: current,
+                    from: current.pos,
+                    oldSize: current.size,
                     newSize: newSize
                 )
                 after.nodes[index].text = text
                 after.nodes[index].size = newSize
-                after.nodes[index].textStyle.face = after.nodes[index].textStyle.face.withoutItalic
+                after.nodes[index].textStyle.face = current.textStyle.face.withoutItalic
             }
             commitGraph(after, selecting: [nodeID], name: L("编辑文本"), original: before)
             return
         }
 
         if let index = flow.graph.nodes.firstIndex(where: { $0.id == nodeID }) {
-            flow.graph.nodes[index].pos = TextMeasurer.centeredResizePosition(
-                from: flow.graph.nodes[index].pos,
-                oldSize: flow.graph.nodes[index].size,
+            let current = flow.graph.nodes[index]
+            flow.graph.nodes[index].pos = TextMeasurer.textResizePosition(
+                for: current,
+                from: current.pos,
+                oldSize: current.size,
                 newSize: newSize
             )
             flow.graph.nodes[index].text = text
@@ -2977,10 +3109,17 @@ final class CanvasNSView: NSView {
             cursor = resizeCursor(for: handle)
         } else if case .resizeGroup(_, let handle, _, _) = pointerGesture {
             cursor = resizeCursor(for: handle)
+        } else if case .dragEdgeSegment(_, let segmentIndex, let points, _, _, _, _, _) = pointerGesture,
+                  segmentIndex >= 0, segmentIndex < points.count - 1 {
+            let a = points[segmentIndex]
+            let b = points[segmentIndex + 1]
+            cursor = abs(b.x - a.x) <= abs(b.y - a.y) ? .resizeLeftRight : .resizeUpDown
         } else if spacePressed {
             cursor = .openHand
         } else if mode.tool == nil, editor == nil, let handle = hoveredResizeHandle {
             cursor = resizeCursor(for: handle)
+        } else if mode.tool == nil, editor == nil, let orientation = hoveredEdgeSegmentOrientation {
+            cursor = orientation == .vertical ? .resizeLeftRight : .resizeUpDown
         } else {
             cursor = mode.tool == nil ? .arrow : .crosshair
         }
@@ -3037,6 +3176,11 @@ final class CanvasNSView: NSView {
                     let reverse = menuItem(L("反转连线"), action: #selector(contextReverse(_:)))
                     reverse.representedObject = edge.id
                     menu.addItem(reverse)
+                    if edge.waypoints != nil {
+                        let reset = menuItem(L("重置连线路径"), action: #selector(contextResetEdgeRoute(_:)))
+                        reset.representedObject = edge.id
+                        menu.addItem(reset)
+                    }
                 }
                 menu.addItem(.separator())
             }
@@ -3115,6 +3259,15 @@ final class CanvasNSView: NSView {
         guard let id = sender.representedObject as? String,
               let command = GraphEditing.reverseEdgeEdit(id: id, in: flow.graph, name: L("反转连线")) else { return }
         commitGraph(command.after, selecting: [id], name: command.name)
+    }
+
+    @objc private func contextResetEdgeRoute(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let index = flow.graph.edges.firstIndex(where: { $0.id == id }),
+              flow.graph.edges[index].waypoints != nil else { return }
+        var graph = flow.graph
+        graph.edges[index].waypoints = nil
+        commitGraph(graph, selecting: [id], name: L("重置连线路径"))
     }
 
     @objc private func contextToggleGrid() { onToggleGrid?() }

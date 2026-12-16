@@ -2,8 +2,7 @@ import AppKit
 
 /// SVG 导出：文字保留为 `<text>`，形状为矢量路径。
 ///
-/// 与 PNG/PDF 的区别：不保证跨机器字体一致（字体由查看器决定），这是已在
-/// `file-format.md` / PRD §12 里写明的边界。
+/// 与 PNG/PDF 的区别：不保证跨机器字体一致（字体由查看器决定）。
 public enum SVGExporter {
     public static func svg(document: FlowDocument, options: ExportOptions = ExportOptions()) -> String {
         let bounds = Exporter.exportBounds(document, options: options)
@@ -39,9 +38,10 @@ public enum SVGExporter {
         // 连线
         out += "  <g id=\"edges\" fill=\"none\">\n"
         let nodes = document.graph.nodesByID
+        let routes = EdgeGeometry.polylines(in: document.graph)
         for edge in document.graph.edges {
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
-            let points = EdgeGeometry.polyline(for: edge, from: from, to: to)
+            let points = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: document.graph.nodes)
             let middle = EdgeGeometry.midpoint(of: points)
             let appearance = MermaidAppearance(style: edge.style)
             let stroke = color(appearance.color("stroke") ?? theme.edge)
@@ -75,8 +75,22 @@ public enum SVGExporter {
                                    (edge.sourceLabel, endpoints.source),
                                    (edge.targetLabel, endpoints.target)] {
                 guard let label, !label.isEmpty else { continue }
-                out += "    <text x=\"\(num(point.x))\" y=\"\(num(point.y + 4))\" font-size=\"11\" text-anchor=\"middle\""
-                out += " fill=\"\(color(appearance.color("color") ?? theme.edgeLabel))\" stroke=\"\(color(theme.canvas))\" stroke-width=\"3\" paint-order=\"stroke\">\(escape(label))</text>\n"
+                let labelColor = color(appearance.color("color") ?? theme.edgeLabel)
+                let lines = edgeLabelLines(for: label)
+                if lines.count <= 1 {
+                    out += "    <text x=\"\(num(point.x))\" y=\"\(num(point.y + 4))\" font-size=\"11\" text-anchor=\"middle\""
+                    out += " fill=\"\(labelColor)\" stroke=\"\(color(theme.canvas))\" stroke-width=\"3\" paint-order=\"stroke\">\(escape(lines.first ?? label))</text>\n"
+                } else {
+                    let lineStep: CGFloat = 15
+                    let startY = point.y - CGFloat(lines.count - 1) * lineStep / 2 + 4
+                    out += "    <text x=\"\(num(point.x))\" y=\"\(num(startY))\" font-size=\"11\" text-anchor=\"middle\""
+                    out += " fill=\"\(labelColor)\" stroke=\"\(color(theme.canvas))\" stroke-width=\"3\" paint-order=\"stroke\">"
+                    for (idx, line) in lines.enumerated() {
+                        let dy = idx == 0 ? "" : " dy=\"\(num(lineStep))\""
+                        out += "<tspan x=\"\(num(point.x))\"\(dy)>\(escape(line))</tspan>"
+                    }
+                    out += "</text>\n"
+                }
             }
         }
         out += "  </g>\n"
@@ -179,6 +193,13 @@ public enum SVGExporter {
     }
 
     // MARK: 工具
+
+    private static func edgeLabelLines(for text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+    }
 
     private static func arrowPoints(at point: CGPoint, direction: CGVector) -> String {
         EdgeGeometry.arrowHead(at: point, direction: direction)

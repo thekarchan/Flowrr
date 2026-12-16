@@ -3,7 +3,40 @@ import Foundation
 
 /// 连线几何：渲染与 SVG 导出共用，避免两套算法漂移。
 public enum EdgeGeometry {
-    public static func polyline(for edge: Edge, from source: Node, to target: Node) -> [CGPoint] {
+    private static let minStub: CGFloat = 16
+    private static let defaultClearance: CGFloat = 24
+    private static let obstacleMargin: CGFloat = 16
+
+    public enum SegmentOrientation: Equatable {
+        case horizontal, vertical
+    }
+
+    public struct SegmentHandle: Equatable {
+        public let segmentIndex: Int
+        public let orientation: SegmentOrientation
+        public let start: CGPoint
+        public let end: CGPoint
+
+        public var midpoint: CGPoint {
+            CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+        }
+    }
+
+    public static func resolvedPorts(for edge: Edge, from source: Node, to target: Node) -> (from: Port, to: Port) {
+        let rawFrom = edge.from.port ?? .auto
+        let rawTo = edge.to.port ?? .auto
+        return (
+            resolvedPort(rawFrom, from: source, toward: target),
+            resolvedPort(rawTo, from: target, toward: source)
+        )
+    }
+
+    public static func polyline(
+        for edge: Edge,
+        from source: Node,
+        to target: Node,
+        obstacles: [Node] = []
+    ) -> [CGPoint] {
         let rawFrom = edge.from.port ?? .auto
         let rawTo = edge.to.port ?? .auto
         let fromPort = resolvedPort(rawFrom, from: source, toward: target)
@@ -15,6 +48,17 @@ public enum EdgeGeometry {
             return ornament == .curve ? curvedPoints(from: start, to: end) : [start, end]
         }
 
+        // 用户手动调整过折线路径时，保留手动拐点并自动贴合起止端口保持正交。
+        if let manual = edge.waypoints, !manual.isEmpty {
+            let start = anchor(node: source, port: fromPort, toward: target)
+            let end = anchor(node: target, port: toPort, toward: source)
+            return manualOrthogonalPolyline(from: start, fromPort: fromPort, to: end, toPort: toPort, waypoints: manual)
+        }
+
+        let obstacleRects = obstacles.compactMap { node -> CGRect? in
+            (node.id == source.id || node.id == target.id) ? nil : node.rect.cgRect
+        }
+
         func route(from exit: Port, to entry: Port) -> [CGPoint] {
             var start = anchor(node: source, port: exit, toward: target)
             var end = anchor(node: target, port: entry, toward: source)
@@ -22,12 +66,18 @@ public enum EdgeGeometry {
                 start: &start, fromPort: exit, source: source,
                 end: &end, toPort: entry, target: target
             )
-            return points(from: start, fromPort: exit, to: end, toPort: entry, kind: .orthogonal)
+            return orthogonalRoute(
+                from: start, fromPort: exit, sourceRect: source.rect.cgRect,
+                to: end, toPort: entry, targetRect: target.rect.cgRect,
+                obstacles: obstacleRects
+            )
         }
 
         let preferred = route(from: fromPort, to: toPort)
-        guard rawFrom == .auto || rawTo == .auto,
-              !hasTerminalClearance(preferred, from: fromPort, to: toPort) else { return preferred }
+        let preferredClean = hasTerminalClearance(preferred, from: fromPort, to: toPort)
+            && preferred.count <= 4
+            && !polylineIntersectsAny(preferred, rects: obstacleRects)
+        guard rawFrom == .auto || rawTo == .auto, !preferredClean else { return preferred }
 
         // Keep the source's preferred exit when the target can accept the arrow on a different side.
         let exits = rawFrom == .auto ? [fromPort, perpendicular(to: fromPort, from: source, toward: target)] : [fromPort]
@@ -35,10 +85,443 @@ public enum EdgeGeometry {
         for exit in exits {
             for entry in entries where exit != fromPort || entry != toPort {
                 let alternative = route(from: exit, to: entry)
-                if hasTerminalClearance(alternative, from: exit, to: entry) { return alternative }
+                if hasTerminalClearance(alternative, from: exit, to: entry),
+                   alternative.count <= 4,
+                   !polylineIntersectsAny(alternative, rects: obstacleRects) {
+                    return alternative
+                }
             }
         }
         return preferred
+    }
+
+    private static func manualOrthogonalPolyline(
+        from start: CGPoint,
+        fromPort: Port,
+        to end: CGPoint,
+        toPort: Port,
+        waypoints: [Vec2]
+    ) -> [CGPoint] {
+        var interior = waypoints.map { CGPoint(x: $0.x, y: $0.y) }
+        if interior.count >= 2 {
+            let w0 = interior[0]
+            let w1 = interior[1]
+            if abs(w0.x - w1.x) <= abs(w0.y - w1.y) {
+                interior[0].y = start.y
+            } else {
+                interior[0].x = start.x
+            }
+            let last = interior.count - 1
+            let wPrev = interior[last - 1]
+            let wLast = interior[last]
+            if abs(wPrev.x - wLast.x) <= abs(wPrev.y - wLast.y) {
+                interior[last].y = end.y
+            } else {
+                interior[last].x = end.x
+            }
+        } else if interior.count == 1 {
+            if fromPort == .n || fromPort == .s {
+                interior[0] = CGPoint(x: start.x, y: end.y)
+            } else {
+                interior[0] = CGPoint(x: end.x, y: start.y)
+            }
+        }
+        return simplifiedOrthogonal([start] + interior + [end])
+    }
+
+    private static func orthogonalRoute(
+        from start: CGPoint,
+        fromPort: Port,
+        sourceRect: CGRect,
+        to end: CGPoint,
+        toPort: Port,
+        targetRect: CGRect,
+        obstacles: [CGRect]
+    ) -> [CGPoint] {
+        let startVertical = fromPort == .n || fromPort == .s
+        let endVertical = toPort == .n || toPort == .s
+
+        // 1. 同侧端口（e->e, w->w, n->n, s->s）：必须向外绕出，并自动避让中间节点。
+        if fromPort == toPort {
+            switch fromPort {
+            case .e:
+                let yMin = min(start.y, end.y)
+                let yMax = max(start.y, end.y)
+                let baseX = max(start.x, end.x, sourceRect.maxX, targetRect.maxX) + defaultClearance
+                let routeX = clearVerticalCorridor(
+                    startingAt: baseX, yMin: yMin, yMax: yMax, direction: 1, obstacles: obstacles
+                )
+                return simplifiedOrthogonal([start, CGPoint(x: routeX, y: start.y), CGPoint(x: routeX, y: end.y), end])
+            case .w:
+                let yMin = min(start.y, end.y)
+                let yMax = max(start.y, end.y)
+                let baseX = min(start.x, end.x, sourceRect.minX, targetRect.minX) - defaultClearance
+                let routeX = clearVerticalCorridor(
+                    startingAt: baseX, yMin: yMin, yMax: yMax, direction: -1, obstacles: obstacles
+                )
+                return simplifiedOrthogonal([start, CGPoint(x: routeX, y: start.y), CGPoint(x: routeX, y: end.y), end])
+            case .s:
+                let xMin = min(start.x, end.x)
+                let xMax = max(start.x, end.x)
+                let baseY = max(start.y, end.y, sourceRect.maxY, targetRect.maxY) + defaultClearance
+                let routeY = clearHorizontalCorridor(
+                    startingAt: baseY, xMin: xMin, xMax: xMax, direction: 1, obstacles: obstacles
+                )
+                return simplifiedOrthogonal([start, CGPoint(x: start.x, y: routeY), CGPoint(x: end.x, y: routeY), end])
+            case .n:
+                let xMin = min(start.x, end.x)
+                let xMax = max(start.x, end.x)
+                let baseY = min(start.y, end.y, sourceRect.minY, targetRect.minY) - defaultClearance
+                let routeY = clearHorizontalCorridor(
+                    startingAt: baseY, xMin: xMin, xMax: xMax, direction: -1, obstacles: obstacles
+                )
+                return simplifiedOrthogonal([start, CGPoint(x: start.x, y: routeY), CGPoint(x: end.x, y: routeY), end])
+            case .auto:
+                break
+            }
+        }
+
+        // 2. 垂直相对端口（s->n, n->s）
+        if startVertical && endVertical {
+            let goingDown = fromPort == .s
+            let gap = goingDown ? (end.y - start.y) : (start.y - end.y)
+            if abs(start.x - end.x) < 0.01 && gap >= 0 {
+                if !segmentIntersectsAny(start, end, rects: obstacles) {
+                    return [start, end]
+                }
+                // 直线被中间节点挡住，自动向更近的一侧绕行
+                let stub = min(minStub, max(gap / 4, 8))
+                let sY = goingDown ? start.y + stub : start.y - stub
+                let eY = goingDown ? end.y - stub : end.y + stub
+                let yMin = min(sY, eY)
+                let yMax = max(sY, eY)
+                let allRects = obstacles + [sourceRect, targetRect]
+                let rightX = clearVerticalCorridor(
+                    startingAt: max(start.x, sourceRect.maxX, targetRect.maxX) + defaultClearance,
+                    yMin: yMin, yMax: yMax, direction: 1, obstacles: allRects
+                )
+                let leftX = clearVerticalCorridor(
+                    startingAt: min(start.x, sourceRect.minX, targetRect.minX) - defaultClearance,
+                    yMin: yMin, yMax: yMax, direction: -1, obstacles: allRects
+                )
+                let routeX = abs(rightX - start.x) <= abs(leftX - start.x) ? rightX : leftX
+                return simplifiedOrthogonal([
+                    start, CGPoint(x: start.x, y: sY), CGPoint(x: routeX, y: sY),
+                    CGPoint(x: routeX, y: eY), CGPoint(x: end.x, y: eY), end
+                ])
+            }
+            if gap >= 2 * minStub || (gap >= 0 && obstacles.isEmpty && gap >= 16) {
+                let loY = min(start.y, end.y) + min(minStub, gap / 2)
+                let hiY = max(start.y, end.y) - min(minStub, gap / 2)
+                let midY = bestClearHorizontalY(
+                    preferred: (start.y + end.y) / 2,
+                    range: loY...max(loY, hiY),
+                    xMin: min(start.x, end.x),
+                    xMax: max(start.x, end.x),
+                    obstacles: obstacles
+                )
+                return simplifiedOrthogonal([start, CGPoint(x: start.x, y: midY), CGPoint(x: end.x, y: midY), end])
+            }
+            // 反向折返（例如从下方节点的 s 绕回上方节点的 n）
+            let sY = goingDown ? max(start.y, sourceRect.maxY) + defaultClearance
+                               : min(start.y, sourceRect.minY) - defaultClearance
+            let eY = goingDown ? min(end.y, targetRect.minY) - defaultClearance
+                               : max(end.y, targetRect.maxY) + defaultClearance
+            let yMin = min(sY, eY)
+            let yMax = max(sY, eY)
+            let allRects = obstacles + [sourceRect, targetRect]
+            let rightX = clearVerticalCorridor(
+                startingAt: max(start.x, end.x, sourceRect.maxX, targetRect.maxX) + defaultClearance,
+                yMin: yMin, yMax: yMax, direction: 1, obstacles: allRects
+            )
+            let leftX = clearVerticalCorridor(
+                startingAt: min(start.x, end.x, sourceRect.minX, targetRect.minX) - defaultClearance,
+                yMin: yMin, yMax: yMax, direction: -1, obstacles: allRects
+            )
+            let rightCost = abs(rightX - start.x) + abs(rightX - end.x)
+            let leftCost = abs(leftX - start.x) + abs(leftX - end.x)
+            let routeX = rightCost <= leftCost ? rightX : leftX
+            return simplifiedOrthogonal([
+                start, CGPoint(x: start.x, y: sY), CGPoint(x: routeX, y: sY),
+                CGPoint(x: routeX, y: eY), CGPoint(x: end.x, y: eY), end
+            ])
+        }
+
+        // 3. 水平相对端口（e->w, w->e）
+        if !startVertical && !endVertical {
+            let goingRight = fromPort == .e
+            let gap = goingRight ? (end.x - start.x) : (start.x - end.x)
+            if abs(start.y - end.y) < 0.01 && gap >= 0 {
+                if !segmentIntersectsAny(start, end, rects: obstacles) {
+                    return [start, end]
+                }
+                let stub = min(minStub, max(gap / 4, 8))
+                let sX = goingRight ? start.x + stub : start.x - stub
+                let eX = goingRight ? end.x - stub : end.x + stub
+                let xMin = min(sX, eX)
+                let xMax = max(sX, eX)
+                let allRects = obstacles + [sourceRect, targetRect]
+                let bottomY = clearHorizontalCorridor(
+                    startingAt: max(start.y, sourceRect.maxY, targetRect.maxY) + defaultClearance,
+                    xMin: xMin, xMax: xMax, direction: 1, obstacles: allRects
+                )
+                let topY = clearHorizontalCorridor(
+                    startingAt: min(start.y, sourceRect.minY, targetRect.minY) - defaultClearance,
+                    xMin: xMin, xMax: xMax, direction: -1, obstacles: allRects
+                )
+                let routeY = abs(topY - start.y) <= abs(bottomY - start.y) ? topY : bottomY
+                return simplifiedOrthogonal([
+                    start, CGPoint(x: sX, y: start.y), CGPoint(x: sX, y: routeY),
+                    CGPoint(x: eX, y: routeY), CGPoint(x: eX, y: end.y), end
+                ])
+            }
+            if gap >= 2 * minStub || (gap >= 0 && obstacles.isEmpty && gap >= 16) {
+                let loX = min(start.x, end.x) + min(minStub, gap / 2)
+                let hiX = max(start.x, end.x) - min(minStub, gap / 2)
+                let midX = bestClearVerticalX(
+                    preferred: (start.x + end.x) / 2,
+                    range: loX...max(loX, hiX),
+                    yMin: min(start.y, end.y),
+                    yMax: max(start.y, end.y),
+                    obstacles: obstacles
+                )
+                return simplifiedOrthogonal([start, CGPoint(x: midX, y: start.y), CGPoint(x: midX, y: end.y), end])
+            }
+            let sX = goingRight ? max(start.x, sourceRect.maxX) + defaultClearance
+                                : min(start.x, sourceRect.minX) - defaultClearance
+            let eX = goingRight ? min(end.x, targetRect.minX) - defaultClearance
+                                : max(end.x, targetRect.maxX) + defaultClearance
+            let xMin = min(sX, eX)
+            let xMax = max(sX, eX)
+            let allRects = obstacles + [sourceRect, targetRect]
+            let bottomY = clearHorizontalCorridor(
+                startingAt: max(start.y, end.y, sourceRect.maxY, targetRect.maxY) + defaultClearance,
+                xMin: xMin, xMax: xMax, direction: 1, obstacles: allRects
+            )
+            let topY = clearHorizontalCorridor(
+                startingAt: min(start.y, end.y, sourceRect.minY, targetRect.minY) - defaultClearance,
+                xMin: xMin, xMax: xMax, direction: -1, obstacles: allRects
+            )
+            let bottomCost = abs(bottomY - start.y) + abs(bottomY - end.y)
+            let topCost = abs(topY - start.y) + abs(topY - end.y)
+            let routeY = topCost <= bottomCost ? topY : bottomY
+            return simplifiedOrthogonal([
+                start, CGPoint(x: sX, y: start.y), CGPoint(x: sX, y: routeY),
+                CGPoint(x: eX, y: routeY), CGPoint(x: eX, y: end.y), end
+            ])
+        }
+
+        // 4. 垂直 + 水平正交端口
+        if startVertical {
+            let corner = CGPoint(x: start.x, y: end.y)
+            let fromOutward = fromPort == .s ? (corner.y - start.y) : (start.y - corner.y)
+            let toOutward = toPort == .e ? (corner.x - end.x) : (end.x - corner.x)
+            if fromOutward >= 1 && toOutward >= 1
+                && !segmentIntersectsAny(start, corner, rects: obstacles)
+                && !segmentIntersectsAny(corner, end, rects: obstacles) {
+                return simplifiedOrthogonal([start, corner, end])
+            }
+            let outY = fromPort == .s
+                ? max(start.y, sourceRect.maxY) + defaultClearance
+                : min(start.y, sourceRect.minY) - defaultClearance
+            let entryXBase = toPort == .e
+                ? max(end.x, targetRect.maxX) + defaultClearance
+                : min(end.x, targetRect.minX) - defaultClearance
+            let entryX = clearVerticalCorridor(
+                startingAt: entryXBase,
+                yMin: min(outY, end.y),
+                yMax: max(outY, end.y),
+                direction: toPort == .e ? 1 : -1,
+                obstacles: obstacles
+            )
+            return simplifiedOrthogonal([
+                start, CGPoint(x: start.x, y: outY),
+                CGPoint(x: entryX, y: outY), CGPoint(x: entryX, y: end.y), end
+            ])
+        } else {
+            let corner = CGPoint(x: end.x, y: start.y)
+            let fromOutward = fromPort == .e ? (corner.x - start.x) : (start.x - corner.x)
+            let toOutward = toPort == .s ? (corner.y - end.y) : (end.y - corner.y)
+            if fromOutward >= 1 && toOutward >= 1
+                && !segmentIntersectsAny(start, corner, rects: obstacles)
+                && !segmentIntersectsAny(corner, end, rects: obstacles) {
+                return simplifiedOrthogonal([start, corner, end])
+            }
+            let entryY = toPort == .s
+                ? max(end.y, targetRect.maxY) + defaultClearance
+                : min(end.y, targetRect.minY) - defaultClearance
+            let outXBase = fromPort == .e
+                ? max(start.x, sourceRect.maxX) + defaultClearance
+                : min(start.x, sourceRect.minX) - defaultClearance
+            let outX = clearVerticalCorridor(
+                startingAt: outXBase,
+                yMin: min(start.y, entryY),
+                yMax: max(start.y, entryY),
+                direction: fromPort == .e ? 1 : -1,
+                obstacles: obstacles
+            )
+            return simplifiedOrthogonal([
+                start, CGPoint(x: outX, y: start.y),
+                CGPoint(x: outX, y: entryY), CGPoint(x: end.x, y: entryY), end
+            ])
+        }
+    }
+
+    private static func clearVerticalCorridor(
+        startingAt initialX: CGFloat,
+        yMin: CGFloat,
+        yMax: CGFloat,
+        direction: CGFloat,
+        obstacles: [CGRect]
+    ) -> CGFloat {
+        var x = initialX
+        let maxIterations = max(obstacles.count + 1, 1)
+        for _ in 0..<maxIterations {
+            var shifted = false
+            for rect in obstacles {
+                guard rect.maxY + obstacleMargin > yMin && rect.minY - obstacleMargin < yMax else { continue }
+                if rect.minX - obstacleMargin < x && rect.maxX + obstacleMargin > x {
+                    let next = direction > 0 ? rect.maxX + obstacleMargin : rect.minX - obstacleMargin
+                    if direction > 0 ? (next > x + 0.01) : (next < x - 0.01) {
+                        x = next
+                        shifted = true
+                    }
+                }
+            }
+            if !shifted { break }
+        }
+        return x
+    }
+
+    private static func clearHorizontalCorridor(
+        startingAt initialY: CGFloat,
+        xMin: CGFloat,
+        xMax: CGFloat,
+        direction: CGFloat,
+        obstacles: [CGRect]
+    ) -> CGFloat {
+        var y = initialY
+        let maxIterations = max(obstacles.count + 1, 1)
+        for _ in 0..<maxIterations {
+            var shifted = false
+            for rect in obstacles {
+                guard rect.maxX + obstacleMargin > xMin && rect.minX - obstacleMargin < xMax else { continue }
+                if rect.minY - obstacleMargin < y && rect.maxY + obstacleMargin > y {
+                    let next = direction > 0 ? rect.maxY + obstacleMargin : rect.minY - obstacleMargin
+                    if direction > 0 ? (next > y + 0.01) : (next < y - 0.01) {
+                        y = next
+                        shifted = true
+                    }
+                }
+            }
+            if !shifted { break }
+        }
+        return y
+    }
+
+    private static func bestClearVerticalX(
+        preferred: CGFloat,
+        range: ClosedRange<CGFloat>,
+        yMin: CGFloat,
+        yMax: CGFloat,
+        obstacles: [CGRect]
+    ) -> CGFloat {
+        let clamped = min(max(preferred, range.lowerBound), range.upperBound)
+        if !segmentIntersectsAny(CGPoint(x: clamped, y: yMin), CGPoint(x: clamped, y: yMax), rects: obstacles) {
+            return clamped
+        }
+        var candidates: [CGFloat] = []
+        for rect in obstacles where rect.maxY > yMin && rect.minY < yMax {
+            let left = rect.minX - obstacleMargin
+            let right = rect.maxX + obstacleMargin
+            if range.contains(left) { candidates.append(left) }
+            if range.contains(right) { candidates.append(right) }
+        }
+        let clear = candidates.filter {
+            !segmentIntersectsAny(CGPoint(x: $0, y: yMin), CGPoint(x: $0, y: yMax), rects: obstacles)
+        }
+        return clear.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
+    }
+
+    private static func bestClearHorizontalY(
+        preferred: CGFloat,
+        range: ClosedRange<CGFloat>,
+        xMin: CGFloat,
+        xMax: CGFloat,
+        obstacles: [CGRect]
+    ) -> CGFloat {
+        let clamped = min(max(preferred, range.lowerBound), range.upperBound)
+        if !segmentIntersectsAny(CGPoint(x: xMin, y: clamped), CGPoint(x: xMax, y: clamped), rects: obstacles) {
+            return clamped
+        }
+        var candidates: [CGFloat] = []
+        for rect in obstacles where rect.maxX > xMin && rect.minX < xMax {
+            let top = rect.minY - obstacleMargin
+            let bottom = rect.maxY + obstacleMargin
+            if range.contains(top) { candidates.append(top) }
+            if range.contains(bottom) { candidates.append(bottom) }
+        }
+        let clear = candidates.filter {
+            !segmentIntersectsAny(CGPoint(x: xMin, y: $0), CGPoint(x: xMax, y: $0), rects: obstacles)
+        }
+        return clear.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
+    }
+
+    private static func segmentIntersectsAny(_ a: CGPoint, _ b: CGPoint, rects: [CGRect]) -> Bool {
+        guard !rects.isEmpty else { return false }
+        let minX = min(a.x, b.x)
+        let maxX = max(a.x, b.x)
+        let minY = min(a.y, b.y)
+        let maxY = max(a.y, b.y)
+        for rect in rects {
+            let padded = rect.insetBy(dx: -4, dy: -4)
+            if abs(a.x - b.x) < 0.01 {
+                if a.x > padded.minX && a.x < padded.maxX && maxY > padded.minY && minY < padded.maxY {
+                    return true
+                }
+            } else if abs(a.y - b.y) < 0.01 {
+                if a.y > padded.minY && a.y < padded.maxY && maxX > padded.minX && minX < padded.maxX {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func polylineIntersectsAny(_ points: [CGPoint], rects: [CGRect]) -> Bool {
+        guard !rects.isEmpty, points.count >= 2 else { return false }
+        for index in 0..<(points.count - 1) {
+            if segmentIntersectsAny(points[index], points[index + 1], rects: rects) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func simplifiedOrthogonal(_ points: [CGPoint]) -> [CGPoint] {
+        guard points.count >= 2 else { return points }
+        var deduped: [CGPoint] = [points[0]]
+        for point in points.dropFirst() {
+            if let last = deduped.last, hypot(point.x - last.x, point.y - last.y) < 0.01 {
+                continue
+            }
+            deduped.append(point)
+        }
+        if deduped.count < 2 {
+            return [points[0], points[points.count - 1]]
+        }
+        var result: [CGPoint] = [deduped[0]]
+        for index in 1..<(deduped.count - 1) {
+            let prev = result[result.count - 1]
+            let curr = deduped[index]
+            let next = deduped[index + 1]
+            let collinearX = abs(prev.x - curr.x) < 0.01 && abs(curr.x - next.x) < 0.01
+            let collinearY = abs(prev.y - curr.y) < 0.01 && abs(curr.y - next.y) < 0.01
+            if collinearX || collinearY { continue }
+            result.append(curr)
+        }
+        result.append(deduped[deduped.count - 1])
+        return result
     }
 
     private static func resolvedPort(_ port: Port, from node: Node, toward other: Node) -> Port {
@@ -296,19 +779,322 @@ public enum EdgeGeometry {
 }
 
 extension EdgeGeometry {
-    public static func hitBounds(for edge: Edge, from source: Node, to target: Node) -> CGRect {
-        // Curves bend beyond the rectangle formed by their original endpoints.
+    public static func hitBounds(for edge: Edge, points: [CGPoint]) -> CGRect {
         let margin: CGFloat
         switch edge.ornament {
         case .curve: margin = 30
         case .block, .link, .message: margin = 10
-        default: margin = 0
+        default: margin = 6
         }
-        return source.rect.cgRect.union(target.rect.cgRect).insetBy(dx: -margin, dy: -margin)
+        guard let first = points.first else { return .null }
+        var minX = first.x, maxX = first.x, minY = first.y, maxY = first.y
+        for point in points.dropFirst() {
+            minX = min(minX, point.x)
+            maxX = max(maxX, point.x)
+            minY = min(minY, point.y)
+            maxY = max(maxY, point.y)
+        }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            .insetBy(dx: -margin, dy: -margin)
+    }
+
+    public static func hitBounds(
+        for edge: Edge,
+        from source: Node,
+        to target: Node,
+        obstacles: [Node] = []
+    ) -> CGRect {
+        let points = polyline(for: edge, from: source, to: target, obstacles: obstacles)
+        let routeBounds = hitBounds(for: edge, points: points)
+        let base = source.rect.cgRect.union(target.rect.cgRect)
+        return routeBounds.isNull ? base : base.union(routeBounds)
+    }
+
+    /// 返回正交连线上允许拖拽调整的线段列表。
+    public static func draggableSegments(for edge: Edge, points: [CGPoint]) -> [SegmentHandle] {
+        let ornament = edge.ornament
+        guard edge.effectiveKind == .orthogonal,
+              ornament != .curve, ornament != .block, ornament != .link,
+              points.count >= 2 else { return [] }
+        let range: Range<Int> = points.count >= 4 ? 1..<(points.count - 2) : 0..<(points.count - 1)
+        var handles: [SegmentHandle] = []
+        for index in range {
+            let a = points[index]
+            let b = points[index + 1]
+            let dx = abs(b.x - a.x)
+            let dy = abs(b.y - a.y)
+            let length = hypot(dx, dy)
+            guard length >= 10 else { continue }
+            if dx < 0.5 && dy >= 10 {
+                handles.append(SegmentHandle(segmentIndex: index, orientation: .vertical, start: a, end: b))
+            } else if dy < 0.5 && dx >= 10 {
+                handles.append(SegmentHandle(segmentIndex: index, orientation: .horizontal, start: a, end: b))
+            }
+        }
+        return handles
+    }
+
+    /// 命中测试：检测光标是否落在该正交连线的可拖拽线段上（避开起止端点圆柄区域）。
+    public static func segmentHit(
+        at point: CGPoint,
+        for edge: Edge,
+        points: [CGPoint],
+        tolerance: CGFloat,
+        endpointExclusion: CGFloat = 10
+    ) -> SegmentHandle? {
+        guard let first = points.first, let last = points.last else { return nil }
+        if hypot(point.x - first.x, point.y - first.y) <= endpointExclusion
+            || hypot(point.x - last.x, point.y - last.y) <= endpointExclusion {
+            return nil
+        }
+        let segments = draggableSegments(for: edge, points: points)
+        var best: (handle: SegmentHandle, dist: CGFloat)?
+        for segment in segments {
+            let d = distance(from: point, to: [segment.start, segment.end])
+            if d <= tolerance {
+                if let current = best {
+                    if d < current.dist { best = (segment, d) }
+                } else {
+                    best = (segment, d)
+                }
+            }
+        }
+        return best?.handle
+    }
+
+    /// 根据用户拖拽线段的位置，计算新的内部拐点列表（保持正交连接且端点锚点不变）。
+    public static func waypointsByDraggingSegment(
+        _ segmentIndex: Int,
+        in points: [CGPoint],
+        fromPort: Port,
+        toPort: Port,
+        to cursor: CGPoint,
+        snapStep: CGFloat = 0.5
+    ) -> [Vec2] {
+        guard points.count >= 2, segmentIndex >= 0, segmentIndex < points.count - 1 else { return [] }
+        let step = max(snapStep, 0.5)
+        func quantize(_ value: CGFloat) -> CGFloat { (value / step).rounded() * step }
+
+        let a = points[segmentIndex]
+        let b = points[segmentIndex + 1]
+        let isVertical = abs(b.x - a.x) <= abs(b.y - a.y)
+        var updated = points
+
+        if segmentIndex >= 1 && segmentIndex <= points.count - 3 {
+            // 内部线段：直接沿垂直方向平移两端拐点
+            if isVertical {
+                let targetX = quantize(cursor.x)
+                updated[segmentIndex].x = targetX
+                updated[segmentIndex + 1].x = targetX
+            } else {
+                let targetY = quantize(cursor.y)
+                updated[segmentIndex].y = targetY
+                updated[segmentIndex + 1].y = targetY
+            }
+        } else if points.count == 2 {
+            // 2 点直线正交边：两端留出短桩后整体平移中段
+            let start = points[0]
+            let end = points[1]
+            let len = hypot(end.x - start.x, end.y - start.y)
+            let stub = min(minStub, max(len / 4, 8))
+            if isVertical {
+                let targetX = quantize(cursor.x)
+                let dir: CGFloat = end.y >= start.y ? 1 : -1
+                let sY = start.y + dir * stub
+                let eY = end.y - dir * stub
+                updated = [
+                    start,
+                    CGPoint(x: start.x, y: sY),
+                    CGPoint(x: targetX, y: sY),
+                    CGPoint(x: targetX, y: eY),
+                    CGPoint(x: end.x, y: eY),
+                    end
+                ]
+            } else {
+                let targetY = quantize(cursor.y)
+                let dir: CGFloat = end.x >= start.x ? 1 : -1
+                let sX = start.x + dir * stub
+                let eX = end.x - dir * stub
+                updated = [
+                    start,
+                    CGPoint(x: sX, y: start.y),
+                    CGPoint(x: sX, y: targetY),
+                    CGPoint(x: eX, y: targetY),
+                    CGPoint(x: eX, y: end.y),
+                    end
+                ]
+            }
+        } else if segmentIndex == 0 {
+            // 紧贴起点的第一段（常见于 3 点 L 形边）：在起点侧留出短桩后平移该段
+            let start = points[0]
+            let next = points[1]
+            if isVertical {
+                let targetX = quantize(cursor.x)
+                let dir: CGFloat = (fromPort == .s) ? 1 : (fromPort == .n ? -1 : (next.y >= start.y ? 1 : -1))
+                let sY = start.y + dir * min(minStub, max(abs(next.y - start.y) / 3, 8))
+                updated[1].x = targetX
+                updated.insert(contentsOf: [CGPoint(x: start.x, y: sY), CGPoint(x: targetX, y: sY)], at: 1)
+            } else {
+                let targetY = quantize(cursor.y)
+                let dir: CGFloat = (fromPort == .e) ? 1 : (fromPort == .w ? -1 : (next.x >= start.x ? 1 : -1))
+                let sX = start.x + dir * min(minStub, max(abs(next.x - start.x) / 3, 8))
+                updated[1].y = targetY
+                updated.insert(contentsOf: [CGPoint(x: sX, y: start.y), CGPoint(x: sX, y: targetY)], at: 1)
+            }
+        } else {
+            // 紧贴终点的最后一段（segmentIndex == points.count - 2）
+            let lastIdx = points.count - 1
+            let prev = points[lastIdx - 1]
+            let end = points[lastIdx]
+            if isVertical {
+                let targetX = quantize(cursor.x)
+                let dir: CGFloat = (toPort == .s) ? 1 : (toPort == .n ? -1 : (prev.y >= end.y ? 1 : -1))
+                let eY = end.y + dir * min(minStub, max(abs(end.y - prev.y) / 3, 8))
+                updated[lastIdx - 1].x = targetX
+                updated.insert(contentsOf: [CGPoint(x: targetX, y: eY), CGPoint(x: end.x, y: eY)], at: lastIdx)
+            } else {
+                let targetY = quantize(cursor.y)
+                let dir: CGFloat = (toPort == .e) ? 1 : (toPort == .w ? -1 : (prev.x >= end.x ? 1 : -1))
+                let eX = end.x + dir * min(minStub, max(abs(end.x - prev.x) / 3, 8))
+                updated[lastIdx - 1].y = targetY
+                updated.insert(contentsOf: [CGPoint(x: eX, y: targetY), CGPoint(x: eX, y: end.y)], at: lastIdx)
+            }
+        }
+
+        let simplified = simplifiedOrthogonal(updated)
+        guard simplified.count >= 3 else { return [] }
+        return simplified.dropFirst().dropLast().map { Vec2(x: $0.x, y: $0.y).quantized() }
     }
 
     public static func labelPosition(for edge: Edge, at midpoint: CGPoint) -> CGPoint {
         edge.ornament == .message ? CGPoint(x: midpoint.x, y: midpoint.y - 16) : midpoint
+    }
+
+    /// 批量计算整张图的连线折线，并对共享同侧通道的重叠正交连线自动分道，避免引线挤在一起。
+    public static func polylines(in graph: Graph) -> [String: [CGPoint]] {
+        let nodesByID = graph.nodesByID
+        var routes: [String: [CGPoint]] = [:]
+        routes.reserveCapacity(graph.edges.count)
+
+        struct Corridor {
+            let edgeID: String
+            let segmentIndex: Int
+            var coord: CGFloat
+            let spanMin: CGFloat
+            let spanMax: CGFloat
+            let sideSign: Int // +1: 外侧正方向(右/下), -1: 外侧负方向(左/上), 0: 居中
+            let hasLabel: Bool
+            var span: CGFloat { spanMax - spanMin }
+        }
+
+        var verticalCorridors: [Corridor] = []
+        var horizontalCorridors: [Corridor] = []
+
+        for edge in graph.edges {
+            guard let from = nodesByID[edge.from.node], let to = nodesByID[edge.to.node] else { continue }
+            let pts = polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+            routes[edge.id] = pts
+
+            let ornament = edge.ornament
+            guard edge.waypoints == nil,
+                  edge.effectiveKind == .orthogonal,
+                  ornament != .curve, ornament != .block, ornament != .link,
+                  pts.count >= 4,
+                  let start = pts.first, let end = pts.last else { continue }
+
+            let hasLabel = !(edge.label?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            for idx in 1..<(pts.count - 2) {
+                let a = pts[idx]
+                let b = pts[idx + 1]
+                if abs(a.x - b.x) < 0.5 && abs(a.y - b.y) >= 8 {
+                    let sign: Int
+                    if a.x >= max(start.x, end.x) - 0.5 { sign = 1 }
+                    else if a.x <= min(start.x, end.x) + 0.5 { sign = -1 }
+                    else { sign = 0 }
+                    verticalCorridors.append(Corridor(
+                        edgeID: edge.id, segmentIndex: idx, coord: a.x,
+                        spanMin: min(a.y, b.y), spanMax: max(a.y, b.y),
+                        sideSign: sign, hasLabel: hasLabel
+                    ))
+                } else if abs(a.y - b.y) < 0.5 && abs(a.x - b.x) >= 8 {
+                    let sign: Int
+                    if a.y >= max(start.y, end.y) - 0.5 { sign = 1 }
+                    else if a.y <= min(start.y, end.y) + 0.5 { sign = -1 }
+                    else { sign = 0 }
+                    horizontalCorridors.append(Corridor(
+                        edgeID: edge.id, segmentIndex: idx, coord: a.y,
+                        spanMin: min(a.x, b.x), spanMax: max(a.x, b.x),
+                        sideSign: sign, hasLabel: hasLabel
+                    ))
+                }
+            }
+        }
+
+        guard verticalCorridors.count > 1 || horizontalCorridors.count > 1 else { return routes }
+        let allNodeRects = graph.nodes.map { $0.rect.cgRect }
+        let baseLaneSpacing: CGFloat = 24
+        let labeledLaneSpacing: CGFloat = 30
+
+        func separate(_ corridors: [Corridor], isVertical: Bool) {
+            guard corridors.count > 1 else { return }
+            // 短跨度优先占内侧车道，长跨度依次向外侧排布，避免平行线交叉。
+            let ordered = corridors.sorted { lhs, rhs in
+                if abs(lhs.span - rhs.span) > 0.5 { return lhs.span < rhs.span }
+                return lhs.edgeID < rhs.edgeID
+            }
+            var placed: [Corridor] = []
+            placed.reserveCapacity(ordered.count)
+
+            for var current in ordered {
+                let direction: CGFloat = current.sideSign < 0 ? -1 : 1
+                var changed = false
+                for _ in 0..<(placed.count + 2) {
+                    var conflictFound = false
+                    for other in placed where other.edgeID != current.edgeID {
+                        let overlaps = min(current.spanMax, other.spanMax) - max(current.spanMin, other.spanMin) > -8
+                        guard overlaps else { continue }
+                        let spacing = (current.hasLabel || other.hasLabel) ? labeledLaneSpacing : baseLaneSpacing
+                        if abs(current.coord - other.coord) < spacing - 0.5 {
+                            if direction > 0 {
+                                current.coord = max(current.coord, other.coord + spacing)
+                            } else {
+                                current.coord = min(current.coord, other.coord - spacing)
+                            }
+                            if isVertical {
+                                current.coord = clearVerticalCorridor(
+                                    startingAt: current.coord, yMin: current.spanMin, yMax: current.spanMax,
+                                    direction: direction, obstacles: allNodeRects
+                                )
+                            } else {
+                                current.coord = clearHorizontalCorridor(
+                                    startingAt: current.coord, xMin: current.spanMin, xMax: current.spanMax,
+                                    direction: direction, obstacles: allNodeRects
+                                )
+                            }
+                            conflictFound = true
+                            changed = true
+                        }
+                    }
+                    if !conflictFound { break }
+                }
+                if changed, var pts = routes[current.edgeID],
+                   current.segmentIndex >= 1, current.segmentIndex < pts.count - 2 {
+                    if isVertical {
+                        pts[current.segmentIndex].x = current.coord
+                        pts[current.segmentIndex + 1].x = current.coord
+                    } else {
+                        pts[current.segmentIndex].y = current.coord
+                        pts[current.segmentIndex + 1].y = current.coord
+                    }
+                    routes[current.edgeID] = pts
+                }
+                placed.append(current)
+            }
+        }
+
+        separate(verticalCorridors, isVertical: true)
+        separate(horizontalCorridors, isVertical: false)
+        return routes
     }
 
     static func curvedPoints(from start: CGPoint, to end: CGPoint) -> [CGPoint] {

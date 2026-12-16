@@ -1,6 +1,6 @@
 import Foundation
 
-/// 不变量检查（PRD §6.3）。打开文件时跑一遍，能修的就修，不能修的进报告。
+/// 不变量检查：打开文件时跑一遍，能修的就修，不能修的进报告。
 public struct ValidationIssue: Equatable, CustomStringConvertible {
     public enum Kind: String, Equatable {
         case duplicateID

@@ -193,6 +193,30 @@ final class TextTests: XCTestCase {
         XCTAssertTrue(block.overflow(in: inset).isEmpty, "自适应尺寸后的菱形文本应完整落在安全区内")
     }
 
+    func testDiamondTypicalDecisionTextStaysCompactAndBalancedWithProcessNodes() {
+        let process = Node(id: "p1", type: .process, text: "咨询调整病史总结内容", pos: .zero, size: Size2(w: 120, h: 36))
+        let processSize = TextMeasurer.measure(text: process.text, for: process)
+
+        for label in ["病史是否有调整？", "是否创建修改任务？", "是否已存在提醒任务？"] {
+            let decision = Node(id: "d1", type: .decision, text: label, pos: .zero, size: NodeShape.diamond.placementSize)
+            let size = TextMeasurer.measure(text: label, for: decision)
+            XCTAssertLessThanOrEqual(size.h, 68, "\(label) 应保持单行紧凑高度，避免菱形过大")
+            XCTAssertLessThanOrEqual(size.w, 220)
+            // 菱形真实视觉面积 = w * h / 2，与同等字数流程框面积应相近
+            let diamondArea = size.w * size.h / 2
+            let processArea = processSize.w * processSize.h
+            XCTAssertLessThan(diamondArea / processArea, 1.45, "\(label) 的菱形视觉体量应与流程框趋近")
+        }
+    }
+
+    func testEdgeLabelSupportsExplicitNewlines() {
+        let single = Renderer.edgeLabelSize(for: "是，更新任务")
+        let multi = Renderer.edgeLabelSize(for: "是，更新任务\n需重新编辑病史内容")
+        XCTAssertGreaterThan(multi.height, single.height * 1.5, "包含显式换行符的连线标签应按多行测量")
+        let trailing = Renderer.edgeLabelSize(for: "是，更新任务\n")
+        XCTAssertGreaterThan(trailing.height, single.height * 1.5, "末尾刚按下换行时编辑框高度应立即增加一行")
+    }
+
     func testTextShapeClassificationAndTypographyHelpers() {
         XCTAssertTrue(NodeShape.text.isTextShape)
         XCTAssertTrue(NodeShape.textBox.isTextShape)
@@ -208,5 +232,66 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(NodeTextStyle.steppedSize(from: 13, direction: -1), 12)
         XCTAssertEqual(NodeTextStyle.steppedSize(from: 72, direction: 1), 72)
         XCTAssertEqual(NodeTextStyle.steppedSize(from: 8, direction: -1), 8)
+    }
+
+    func testTextAndAnnotationNodesExpandRightwardKeepingLeadingEdgeFixed() throws {
+        let shapes: [NodeShape] = [.text, .textBox, .list, .listItem, .note, .foldedNote, .wedgeCallout]
+        for shape in shapes {
+            let initialSize = shape.placementSize
+            let node = Node(
+                id: "n_\(shape.rawValue)",
+                type: shape.placementType,
+                shape: shape,
+                text: "短",
+                pos: Vec2(x: 120, y: 80),
+                size: initialSize
+            )
+            var document = FlowDocument(graph: Graph(nodes: [node]))
+            let newText = "say something to me right now"
+            let newSize = TextMeasurer.measure(text: newText, for: node)
+            XCTAssertGreaterThan(newSize.w, initialSize.w, "\(shape) 应随更长文本加宽")
+
+            let command = SetNodeText(
+                nodeID: node.id,
+                oldText: node.text,
+                newText: newText,
+                oldSize: node.size,
+                newSize: newSize
+            )
+            command.apply(to: &document)
+            let updated = try XCTUnwrap(document.graph.node(node.id))
+            XCTAssertEqual(updated.pos.x, node.pos.x, "\(shape) 输入更长文本时应固定左边界、向右延伸")
+            XCTAssertEqual(updated.pos.y, node.pos.y)
+            XCTAssertGreaterThan(updated.rect.cgRect.maxX, node.rect.cgRect.maxX)
+
+            command.revert(in: &document)
+            let reverted = try XCTUnwrap(document.graph.node(node.id))
+            XCTAssertEqual(reverted.pos, node.pos)
+            XCTAssertEqual(reverted.size, node.size)
+            XCTAssertEqual(reverted.text, node.text)
+        }
+    }
+
+    func testLeftAlignedNodeAndFontSizeGrowthOnNoteExpandRightward() throws {
+        var leftAligned = Node(id: "p1", type: .process, text: "短", pos: Vec2(x: 100, y: 40), size: Size2(w: 80, h: 36))
+        leftAligned.textStyle.alignment = .left
+        let note = Node(id: "note1", type: .note, text: "say something", pos: Vec2(x: 100, y: 120), size: Size2(w: 110, h: 36))
+        var document = FlowDocument(graph: Graph(nodes: [leftAligned, note]))
+
+        let longText = "say something to me"
+        let widened = TextMeasurer.measure(text: longText, for: leftAligned)
+        SetNodeText(nodeID: leftAligned.id, oldText: leftAligned.text, newText: longText, oldSize: leftAligned.size, newSize: widened)
+            .apply(to: &document)
+        let updatedLeft = try XCTUnwrap(document.graph.node(leftAligned.id))
+        XCTAssertEqual(updatedLeft.pos.x, leftAligned.pos.x, "显式左对齐节点变宽时应向右延伸")
+
+        let fontEdit = try XCTUnwrap(
+            GraphEditing.nodeTextStyleEdit(ids: [note.id], in: document.graph, name: "字号") {
+                $0.size = 28
+            }
+        )
+        let enlargedNote = try XCTUnwrap(fontEdit.after.node(note.id))
+        XCTAssertGreaterThan(enlargedNote.size.w, note.size.w)
+        XCTAssertEqual(enlargedNote.pos.x, note.pos.x, "注释节点放大字号时应固定左边界、向右延伸")
     }
 }
