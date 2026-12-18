@@ -1110,19 +1110,27 @@ final class CanvasNSView: NSView {
     }
 
     private func edgePolyline(for edge: Edge, in graph: Graph) -> [CGPoint] {
-        if let cached = EdgeGeometry.polylines(in: graph)[edge.id] { return cached }
+        if let cached = renderCache.routes(for: graph)[edge.id] { return cached }
         guard let from = graph.node(edge.from.node), let to = graph.node(edge.to.node) else { return [] }
         return EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
     }
 
     private func edge(at point: CGPoint) -> Edge? {
-        let nodes = flow.graph.nodesByID
-        let routes = EdgeGeometry.polylines(in: flow.graph)
+        guard !flow.graph.edges.isEmpty else { return nil }
+        let routes = renderCache.routes(for: flow.graph)
+        var nodesByID: [String: Node]?
         var closest: Edge?
         var distance = 7 / transform.zoom
         for edge in flow.graph.edges.reversed() {
-            guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
-            let points = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: flow.graph.nodes)
+            let points: [CGPoint]
+            if let cached = routes[edge.id] {
+                points = cached
+            } else {
+                let nodes = nodesByID ?? flow.graph.nodesByID
+                nodesByID = nodes
+                guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
+                points = EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: flow.graph.nodes)
+            }
             if let label = edge.label, !label.isEmpty {
                 let labelPoint = EdgeGeometry.labelPosition(for: edge, at: EdgeGeometry.midpoint(of: points))
                 let size = Renderer.edgeLabelSize(for: label)
@@ -1799,7 +1807,8 @@ final class CanvasNSView: NSView {
             )
         case .marquee(let start, let original, let additive, _):
             let rect = CanvasInteraction.marquee(from: start, to: documentPoint(event))
-            let enclosed = CanvasInteraction.objectIDs(in: rect, graph: flow.graph)
+            let routes = renderCache.routes(for: flow.graph)
+            let enclosed = CanvasInteraction.objectIDs(in: rect, graph: flow.graph, routes: routes)
             selection = additive ? original.union(enclosed) : enclosed
             pointerGesture = .marquee(start: start, original: original, additive: additive, rect: rect)
         case .pan(let start, let viewport):

@@ -245,11 +245,15 @@ func renderPNG(document: FlowDocument, to url: URL) throws {
     try data.write(to: url)
 }
 
-/// 性能基线：生成 N 节点链，分别计时 编码 / 解码 / 布局 / 校验。
+/// 性能基线：生成 N 节点图，分别计时 文本测量 / 连线路由 / 框选 / 编码 / 解码 / 布局 / 校验。
 func benchmark(nodeCount count: Int) throws {
+    let measureStart = CFAbsoluteTimeGetCurrent()
     var nodes: [Node] = []
     var edges: [Edge] = []
-    for index in 1...max(count, 2) {
+    let n = max(count, 2)
+    nodes.reserveCapacity(n)
+    edges.reserveCapacity(n)
+    for index in 1...n {
         let text = "步骤 \(index)"
         nodes.append(
             Node(
@@ -261,10 +265,45 @@ func benchmark(nodeCount count: Int) throws {
             )
         )
         if index > 1 {
-            edges.append(Edge(id: "e\(index - 1)", from: Endpoint(node: "n\(index - 1)"), to: Endpoint(node: "n\(index)")))
+            let label = index % 3 == 0 ? "条件 \(index)" : nil
+            edges.append(Edge(id: "e\(index - 1)", from: Endpoint(node: "n\(index - 1)"), to: Endpoint(node: "n\(index)"), label: label))
+        }
+        if index > 10 && index % 10 == 0 {
+            edges.append(Edge(id: "eb\(index)", from: Endpoint(node: "n\(index)"), to: Endpoint(node: "n\(index - 9)"), label: "重试"))
         }
     }
+    let measureTime = CFAbsoluteTimeGetCurrent() - measureStart
     let document = FlowDocument(graph: Graph(nodes: nodes, edges: edges, groups: []))
+
+    let measureWarmStart = CFAbsoluteTimeGetCurrent()
+    for node in nodes {
+        _ = TextMeasurer.measure(text: node.text)
+    }
+    let measureWarmTime = CFAbsoluteTimeGetCurrent() - measureWarmStart
+
+    let polylinesStart = CFAbsoluteTimeGetCurrent()
+    _ = EdgeGeometry.polylines(in: document.graph)
+    let polylinesTime = CFAbsoluteTimeGetCurrent() - polylinesStart
+
+    let edgeLabelsStart = CFAbsoluteTimeGetCurrent()
+    for _ in 0..<5 {
+        for edge in document.graph.edges {
+            if let label = edge.label, !label.isEmpty {
+                _ = Renderer.edgeLabelSize(for: label)
+            }
+        }
+    }
+    let edgeLabelsTime = (CFAbsoluteTimeGetCurrent() - edgeLabelsStart) / 5
+
+    let marqueeRect = CGRect(x: 0, y: 0, width: 900, height: 600)
+    let marqueeStart = CFAbsoluteTimeGetCurrent()
+    _ = CanvasInteraction.objectIDs(in: marqueeRect, graph: document.graph)
+    let marqueeTime = CFAbsoluteTimeGetCurrent() - marqueeStart
+
+    let cachedRoutes = EdgeGeometry.polylines(in: document.graph)
+    let marqueeCachedStart = CFAbsoluteTimeGetCurrent()
+    _ = CanvasInteraction.objectIDs(in: marqueeRect, graph: document.graph, routes: cachedRoutes)
+    let marqueeCachedTime = CFAbsoluteTimeGetCurrent() - marqueeCachedStart
 
     let encodeStart = CFAbsoluteTimeGetCurrent()
     let data = (try? FlowdocJSON.encode(document)) ?? Data()
@@ -282,12 +321,17 @@ func benchmark(nodeCount count: Int) throws {
     let issues = DocumentValidator.issues(in: decoded)
     let validateTime = CFAbsoluteTimeGetCurrent() - validateStart
 
-    print("nodes:     \(decoded.graph.nodes.count)")
+    print("nodes:     \(decoded.graph.nodes.count)  edges: \(decoded.graph.edges.count)")
     print("json:      \(data.count) bytes")
-    print(String(format: "encode:    %.1f ms", encodeTime * 1000))
-    print(String(format: "decode:    %.1f ms", decodeTime * 1000))
-    print(String(format: "layout:    %.1f ms", layoutTime * 1000))
-    print(String(format: "validate:  %.1f ms", validateTime * 1000))
+    print(String(format: "measure1:  %.2f ms (cold)", measureTime * 1000))
+    print(String(format: "measure2:  %.2f ms (warm)", measureWarmTime * 1000))
+    print(String(format: "polylines: %.2f ms", polylinesTime * 1000))
+    print(String(format: "edgeLabel: %.2f ms (1 pass)", edgeLabelsTime * 1000))
+    print(String(format: "marquee:   %.2f ms (cold) / %.2f ms (cached)", marqueeTime * 1000, marqueeCachedTime * 1000))
+    print(String(format: "encode:    %.2f ms", encodeTime * 1000))
+    print(String(format: "decode:    %.2f ms", decodeTime * 1000))
+    print(String(format: "layout:    %.2f ms", layoutTime * 1000))
+    print(String(format: "validate:  %.2f ms", validateTime * 1000))
     print("issues:    \(issues.count)")
     try benchmarkMermaid(document: document)
 }

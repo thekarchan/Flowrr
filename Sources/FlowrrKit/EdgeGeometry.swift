@@ -55,10 +55,65 @@ public enum EdgeGeometry {
             return manualOrthogonalPolyline(from: start, fromPort: fromPort, to: end, toPort: toPort, waypoints: manual)
         }
 
-        let obstacleRects = obstacles.compactMap { node -> CGRect? in
-            (node.id == source.id || node.id == target.id) ? nil : node.rect.cgRect
-        }
+        let obstacleIndex = ObstacleIndex(nodes: obstacles)
+        let excludeA = obstacles.firstIndex { $0.id == source.id } ?? -1
+        let excludeB = obstacles.firstIndex { $0.id == target.id } ?? -1
+        return polyline(
+            for: edge,
+            from: source,
+            to: target,
+            rawFrom: rawFrom,
+            rawTo: rawTo,
+            fromPort: fromPort,
+            toPort: toPort,
+            obstacles: obstacleIndex,
+            excludeA: excludeA,
+            excludeB: excludeB
+        )
+    }
 
+    private struct ObstacleRect {
+        let index: Int
+        let minX: CGFloat
+        let maxX: CGFloat
+        let minY: CGFloat
+        let maxY: CGFloat
+    }
+
+    private struct ObstacleIndex {
+        let byMinX: [ObstacleRect]
+        let byMaxXDesc: [ObstacleRect]
+        let byMinY: [ObstacleRect]
+        let byMaxYDesc: [ObstacleRect]
+
+        var isEmpty: Bool { byMinX.isEmpty }
+
+        init(nodes: [Node]) {
+            var items: [ObstacleRect] = []
+            items.reserveCapacity(nodes.count)
+            for (idx, node) in nodes.enumerated() {
+                let r = node.rect.cgRect
+                items.append(ObstacleRect(index: idx, minX: r.minX, maxX: r.maxX, minY: r.minY, maxY: r.maxY))
+            }
+            self.byMinX = items.sorted { $0.minX < $1.minX }
+            self.byMaxXDesc = items.sorted { $0.maxX > $1.maxX }
+            self.byMinY = items.sorted { $0.minY < $1.minY }
+            self.byMaxYDesc = items.sorted { $0.maxY > $1.maxY }
+        }
+    }
+
+    private static func polyline(
+        for edge: Edge,
+        from source: Node,
+        to target: Node,
+        rawFrom: Port,
+        rawTo: Port,
+        fromPort: Port,
+        toPort: Port,
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int
+    ) -> [CGPoint] {
         func route(from exit: Port, to entry: Port) -> [CGPoint] {
             var start = anchor(node: source, port: exit, toward: target)
             var end = anchor(node: target, port: entry, toward: source)
@@ -69,14 +124,14 @@ public enum EdgeGeometry {
             return orthogonalRoute(
                 from: start, fromPort: exit, sourceRect: source.rect.cgRect,
                 to: end, toPort: entry, targetRect: target.rect.cgRect,
-                obstacles: obstacleRects
+                obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
             )
         }
 
         let preferred = route(from: fromPort, to: toPort)
         let preferredClean = hasTerminalClearance(preferred, from: fromPort, to: toPort)
             && preferred.count <= 4
-            && !polylineIntersectsAny(preferred, rects: obstacleRects)
+            && !polylineIntersectsAny(preferred, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB)
         guard rawFrom == .auto || rawTo == .auto, !preferredClean else { return preferred }
 
         // Keep the source's preferred exit when the target can accept the arrow on a different side.
@@ -87,7 +142,7 @@ public enum EdgeGeometry {
                 let alternative = route(from: exit, to: entry)
                 if hasTerminalClearance(alternative, from: exit, to: entry),
                    alternative.count <= 4,
-                   !polylineIntersectsAny(alternative, rects: obstacleRects) {
+                   !polylineIntersectsAny(alternative, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
                     return alternative
                 }
             }
@@ -136,10 +191,13 @@ public enum EdgeGeometry {
         to end: CGPoint,
         toPort: Port,
         targetRect: CGRect,
-        obstacles: [CGRect]
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int
     ) -> [CGPoint] {
         let startVertical = fromPort == .n || fromPort == .s
         let endVertical = toPort == .n || toPort == .s
+        let hasOtherObstacles = obstacles.byMinX.count > ((excludeA >= 0 ? 1 : 0) + (excludeB >= 0 && excludeB != excludeA ? 1 : 0))
 
         // 1. 同侧端口（e->e, w->w, n->n, s->s）：必须向外绕出，并自动避让中间节点。
         if fromPort == toPort {
@@ -149,7 +207,8 @@ public enum EdgeGeometry {
                 let yMax = max(start.y, end.y)
                 let baseX = max(start.x, end.x, sourceRect.maxX, targetRect.maxX) + defaultClearance
                 let routeX = clearVerticalCorridor(
-                    startingAt: baseX, yMin: yMin, yMax: yMax, direction: 1, obstacles: obstacles
+                    startingAt: baseX, yMin: yMin, yMax: yMax, direction: 1,
+                    obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
                 )
                 return simplifiedOrthogonal([start, CGPoint(x: routeX, y: start.y), CGPoint(x: routeX, y: end.y), end])
             case .w:
@@ -157,7 +216,8 @@ public enum EdgeGeometry {
                 let yMax = max(start.y, end.y)
                 let baseX = min(start.x, end.x, sourceRect.minX, targetRect.minX) - defaultClearance
                 let routeX = clearVerticalCorridor(
-                    startingAt: baseX, yMin: yMin, yMax: yMax, direction: -1, obstacles: obstacles
+                    startingAt: baseX, yMin: yMin, yMax: yMax, direction: -1,
+                    obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
                 )
                 return simplifiedOrthogonal([start, CGPoint(x: routeX, y: start.y), CGPoint(x: routeX, y: end.y), end])
             case .s:
@@ -165,7 +225,8 @@ public enum EdgeGeometry {
                 let xMax = max(start.x, end.x)
                 let baseY = max(start.y, end.y, sourceRect.maxY, targetRect.maxY) + defaultClearance
                 let routeY = clearHorizontalCorridor(
-                    startingAt: baseY, xMin: xMin, xMax: xMax, direction: 1, obstacles: obstacles
+                    startingAt: baseY, xMin: xMin, xMax: xMax, direction: 1,
+                    obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
                 )
                 return simplifiedOrthogonal([start, CGPoint(x: start.x, y: routeY), CGPoint(x: end.x, y: routeY), end])
             case .n:
@@ -173,7 +234,8 @@ public enum EdgeGeometry {
                 let xMax = max(start.x, end.x)
                 let baseY = min(start.y, end.y, sourceRect.minY, targetRect.minY) - defaultClearance
                 let routeY = clearHorizontalCorridor(
-                    startingAt: baseY, xMin: xMin, xMax: xMax, direction: -1, obstacles: obstacles
+                    startingAt: baseY, xMin: xMin, xMax: xMax, direction: -1,
+                    obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
                 )
                 return simplifiedOrthogonal([start, CGPoint(x: start.x, y: routeY), CGPoint(x: end.x, y: routeY), end])
             case .auto:
@@ -186,7 +248,7 @@ public enum EdgeGeometry {
             let goingDown = fromPort == .s
             let gap = goingDown ? (end.y - start.y) : (start.y - end.y)
             if abs(start.x - end.x) < 0.01 && gap >= 0 {
-                if !segmentIntersectsAny(start, end, rects: obstacles) {
+                if !segmentIntersectsAny(start, end, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
                     return [start, end]
                 }
                 // 直线被中间节点挡住，自动向更近的一侧绕行
@@ -195,14 +257,15 @@ public enum EdgeGeometry {
                 let eY = goingDown ? end.y - stub : end.y + stub
                 let yMin = min(sY, eY)
                 let yMax = max(sY, eY)
-                let allRects = obstacles + [sourceRect, targetRect]
                 let rightX = clearVerticalCorridor(
                     startingAt: max(start.x, sourceRect.maxX, targetRect.maxX) + defaultClearance,
-                    yMin: yMin, yMax: yMax, direction: 1, obstacles: allRects
+                    yMin: yMin, yMax: yMax, direction: 1,
+                    obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
                 )
                 let leftX = clearVerticalCorridor(
                     startingAt: min(start.x, sourceRect.minX, targetRect.minX) - defaultClearance,
-                    yMin: yMin, yMax: yMax, direction: -1, obstacles: allRects
+                    yMin: yMin, yMax: yMax, direction: -1,
+                    obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
                 )
                 let routeX = abs(rightX - start.x) <= abs(leftX - start.x) ? rightX : leftX
                 return simplifiedOrthogonal([
@@ -210,7 +273,7 @@ public enum EdgeGeometry {
                     CGPoint(x: routeX, y: eY), CGPoint(x: end.x, y: eY), end
                 ])
             }
-            if gap >= 2 * minStub || (gap >= 0 && obstacles.isEmpty && gap >= 16) {
+            if gap >= 2 * minStub || (gap >= 0 && !hasOtherObstacles && gap >= 16) {
                 let loY = min(start.y, end.y) + min(minStub, gap / 2)
                 let hiY = max(start.y, end.y) - min(minStub, gap / 2)
                 let midY = bestClearHorizontalY(
@@ -218,7 +281,7 @@ public enum EdgeGeometry {
                     range: loY...max(loY, hiY),
                     xMin: min(start.x, end.x),
                     xMax: max(start.x, end.x),
-                    obstacles: obstacles
+                    obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
                 )
                 return simplifiedOrthogonal([start, CGPoint(x: start.x, y: midY), CGPoint(x: end.x, y: midY), end])
             }
@@ -229,14 +292,15 @@ public enum EdgeGeometry {
                                : max(end.y, targetRect.maxY) + defaultClearance
             let yMin = min(sY, eY)
             let yMax = max(sY, eY)
-            let allRects = obstacles + [sourceRect, targetRect]
             let rightX = clearVerticalCorridor(
                 startingAt: max(start.x, end.x, sourceRect.maxX, targetRect.maxX) + defaultClearance,
-                yMin: yMin, yMax: yMax, direction: 1, obstacles: allRects
+                yMin: yMin, yMax: yMax, direction: 1,
+                obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
             )
             let leftX = clearVerticalCorridor(
                 startingAt: min(start.x, end.x, sourceRect.minX, targetRect.minX) - defaultClearance,
-                yMin: yMin, yMax: yMax, direction: -1, obstacles: allRects
+                yMin: yMin, yMax: yMax, direction: -1,
+                obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
             )
             let rightCost = abs(rightX - start.x) + abs(rightX - end.x)
             let leftCost = abs(leftX - start.x) + abs(leftX - end.x)
@@ -252,7 +316,7 @@ public enum EdgeGeometry {
             let goingRight = fromPort == .e
             let gap = goingRight ? (end.x - start.x) : (start.x - end.x)
             if abs(start.y - end.y) < 0.01 && gap >= 0 {
-                if !segmentIntersectsAny(start, end, rects: obstacles) {
+                if !segmentIntersectsAny(start, end, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
                     return [start, end]
                 }
                 let stub = min(minStub, max(gap / 4, 8))
@@ -260,14 +324,15 @@ public enum EdgeGeometry {
                 let eX = goingRight ? end.x - stub : end.x + stub
                 let xMin = min(sX, eX)
                 let xMax = max(sX, eX)
-                let allRects = obstacles + [sourceRect, targetRect]
                 let bottomY = clearHorizontalCorridor(
                     startingAt: max(start.y, sourceRect.maxY, targetRect.maxY) + defaultClearance,
-                    xMin: xMin, xMax: xMax, direction: 1, obstacles: allRects
+                    xMin: xMin, xMax: xMax, direction: 1,
+                    obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
                 )
                 let topY = clearHorizontalCorridor(
                     startingAt: min(start.y, sourceRect.minY, targetRect.minY) - defaultClearance,
-                    xMin: xMin, xMax: xMax, direction: -1, obstacles: allRects
+                    xMin: xMin, xMax: xMax, direction: -1,
+                    obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
                 )
                 let routeY = abs(topY - start.y) <= abs(bottomY - start.y) ? topY : bottomY
                 return simplifiedOrthogonal([
@@ -275,7 +340,7 @@ public enum EdgeGeometry {
                     CGPoint(x: eX, y: routeY), CGPoint(x: eX, y: end.y), end
                 ])
             }
-            if gap >= 2 * minStub || (gap >= 0 && obstacles.isEmpty && gap >= 16) {
+            if gap >= 2 * minStub || (gap >= 0 && !hasOtherObstacles && gap >= 16) {
                 let loX = min(start.x, end.x) + min(minStub, gap / 2)
                 let hiX = max(start.x, end.x) - min(minStub, gap / 2)
                 let midX = bestClearVerticalX(
@@ -283,7 +348,7 @@ public enum EdgeGeometry {
                     range: loX...max(loX, hiX),
                     yMin: min(start.y, end.y),
                     yMax: max(start.y, end.y),
-                    obstacles: obstacles
+                    obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
                 )
                 return simplifiedOrthogonal([start, CGPoint(x: midX, y: start.y), CGPoint(x: midX, y: end.y), end])
             }
@@ -293,14 +358,15 @@ public enum EdgeGeometry {
                                 : max(end.x, targetRect.maxX) + defaultClearance
             let xMin = min(sX, eX)
             let xMax = max(sX, eX)
-            let allRects = obstacles + [sourceRect, targetRect]
             let bottomY = clearHorizontalCorridor(
                 startingAt: max(start.y, end.y, sourceRect.maxY, targetRect.maxY) + defaultClearance,
-                xMin: xMin, xMax: xMax, direction: 1, obstacles: allRects
+                xMin: xMin, xMax: xMax, direction: 1,
+                obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
             )
             let topY = clearHorizontalCorridor(
                 startingAt: min(start.y, end.y, sourceRect.minY, targetRect.minY) - defaultClearance,
-                xMin: xMin, xMax: xMax, direction: -1, obstacles: allRects
+                xMin: xMin, xMax: xMax, direction: -1,
+                obstacles: obstacles, excludeA: -1, excludeB: -1, extraA: excludeA < 0 ? sourceRect : nil, extraB: excludeB < 0 ? targetRect : nil
             )
             let bottomCost = abs(bottomY - start.y) + abs(bottomY - end.y)
             let topCost = abs(topY - start.y) + abs(topY - end.y)
@@ -317,8 +383,8 @@ public enum EdgeGeometry {
             let fromOutward = fromPort == .s ? (corner.y - start.y) : (start.y - corner.y)
             let toOutward = toPort == .e ? (corner.x - end.x) : (end.x - corner.x)
             if fromOutward >= 1 && toOutward >= 1
-                && !segmentIntersectsAny(start, corner, rects: obstacles)
-                && !segmentIntersectsAny(corner, end, rects: obstacles) {
+                && !segmentIntersectsAny(start, corner, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB)
+                && !segmentIntersectsAny(corner, end, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
                 return simplifiedOrthogonal([start, corner, end])
             }
             let outY = fromPort == .s
@@ -332,7 +398,7 @@ public enum EdgeGeometry {
                 yMin: min(outY, end.y),
                 yMax: max(outY, end.y),
                 direction: toPort == .e ? 1 : -1,
-                obstacles: obstacles
+                obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
             )
             return simplifiedOrthogonal([
                 start, CGPoint(x: start.x, y: outY),
@@ -343,8 +409,8 @@ public enum EdgeGeometry {
             let fromOutward = fromPort == .e ? (corner.x - start.x) : (start.x - corner.x)
             let toOutward = toPort == .s ? (corner.y - end.y) : (end.y - corner.y)
             if fromOutward >= 1 && toOutward >= 1
-                && !segmentIntersectsAny(start, corner, rects: obstacles)
-                && !segmentIntersectsAny(corner, end, rects: obstacles) {
+                && !segmentIntersectsAny(start, corner, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB)
+                && !segmentIntersectsAny(corner, end, obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
                 return simplifiedOrthogonal([start, corner, end])
             }
             let entryY = toPort == .s
@@ -358,7 +424,7 @@ public enum EdgeGeometry {
                 yMin: min(start.y, entryY),
                 yMax: max(start.y, entryY),
                 direction: fromPort == .e ? 1 : -1,
-                obstacles: obstacles
+                obstacles: obstacles, excludeA: excludeA, excludeB: excludeB
             )
             return simplifiedOrthogonal([
                 start, CGPoint(x: outX, y: start.y),
@@ -372,24 +438,49 @@ public enum EdgeGeometry {
         yMin: CGFloat,
         yMax: CGFloat,
         direction: CGFloat,
-        obstacles: [CGRect]
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int,
+        extraA: CGRect? = nil,
+        extraB: CGRect? = nil
     ) -> CGFloat {
         var x = initialX
-        let maxIterations = max(obstacles.count + 1, 1)
-        for _ in 0..<maxIterations {
-            var shifted = false
-            for rect in obstacles {
-                guard rect.maxY + obstacleMargin > yMin && rect.minY - obstacleMargin < yMax else { continue }
-                if rect.minX - obstacleMargin < x && rect.maxX + obstacleMargin > x {
-                    let next = direction > 0 ? rect.maxX + obstacleMargin : rect.minX - obstacleMargin
-                    if direction > 0 ? (next > x + 0.01) : (next < x - 0.01) {
-                        x = next
-                        shifted = true
-                    }
+        let margin = obstacleMargin
+        let yLo = yMin - margin
+        let yHi = yMax + margin
+
+        func applyExtra(_ rect: CGRect) {
+            guard rect.maxY > yLo && rect.minY < yHi else { return }
+            if rect.minX - margin < x && rect.maxX + margin > x {
+                let next = direction > 0 ? rect.maxX + margin : rect.minX - margin
+                if direction > 0 ? (next > x + 0.01) : (next < x - 0.01) {
+                    x = next
                 }
             }
-            if !shifted { break }
         }
+
+        if let extraA { applyExtra(extraA) }
+        if let extraB { applyExtra(extraB) }
+
+        if direction > 0 {
+            for obs in obstacles.byMinX {
+                if obs.minX - margin >= x { break }
+                if obs.index == excludeA || obs.index == excludeB { continue }
+                guard obs.maxY > yLo && obs.minY < yHi else { continue }
+                let next = obs.maxX + margin
+                if next > x + 0.01 { x = next }
+            }
+        } else {
+            for obs in obstacles.byMaxXDesc {
+                if obs.maxX + margin <= x { break }
+                if obs.index == excludeA || obs.index == excludeB { continue }
+                guard obs.maxY > yLo && obs.minY < yHi else { continue }
+                let next = obs.minX - margin
+                if next < x - 0.01 { x = next }
+            }
+        }
+        if let extraA { applyExtra(extraA) }
+        if let extraB { applyExtra(extraB) }
         return x
     }
 
@@ -398,24 +489,49 @@ public enum EdgeGeometry {
         xMin: CGFloat,
         xMax: CGFloat,
         direction: CGFloat,
-        obstacles: [CGRect]
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int,
+        extraA: CGRect? = nil,
+        extraB: CGRect? = nil
     ) -> CGFloat {
         var y = initialY
-        let maxIterations = max(obstacles.count + 1, 1)
-        for _ in 0..<maxIterations {
-            var shifted = false
-            for rect in obstacles {
-                guard rect.maxX + obstacleMargin > xMin && rect.minX - obstacleMargin < xMax else { continue }
-                if rect.minY - obstacleMargin < y && rect.maxY + obstacleMargin > y {
-                    let next = direction > 0 ? rect.maxY + obstacleMargin : rect.minY - obstacleMargin
-                    if direction > 0 ? (next > y + 0.01) : (next < y - 0.01) {
-                        y = next
-                        shifted = true
-                    }
+        let margin = obstacleMargin
+        let xLo = xMin - margin
+        let xHi = xMax + margin
+
+        func applyExtra(_ rect: CGRect) {
+            guard rect.maxX > xLo && rect.minX < xHi else { return }
+            if rect.minY - margin < y && rect.maxY + margin > y {
+                let next = direction > 0 ? rect.maxY + margin : rect.minY - margin
+                if direction > 0 ? (next > y + 0.01) : (next < y - 0.01) {
+                    y = next
                 }
             }
-            if !shifted { break }
         }
+
+        if let extraA { applyExtra(extraA) }
+        if let extraB { applyExtra(extraB) }
+
+        if direction > 0 {
+            for obs in obstacles.byMinY {
+                if obs.minY - margin >= y { break }
+                if obs.index == excludeA || obs.index == excludeB { continue }
+                guard obs.maxX > xLo && obs.minX < xHi else { continue }
+                let next = obs.maxY + margin
+                if next > y + 0.01 { y = next }
+            }
+        } else {
+            for obs in obstacles.byMaxYDesc {
+                if obs.maxY + margin <= y { break }
+                if obs.index == excludeA || obs.index == excludeB { continue }
+                guard obs.maxX > xLo && obs.minX < xHi else { continue }
+                let next = obs.minY - margin
+                if next < y - 0.01 { y = next }
+            }
+        }
+        if let extraA { applyExtra(extraA) }
+        if let extraB { applyExtra(extraB) }
         return y
     }
 
@@ -424,23 +540,40 @@ public enum EdgeGeometry {
         range: ClosedRange<CGFloat>,
         yMin: CGFloat,
         yMax: CGFloat,
-        obstacles: [CGRect]
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int
     ) -> CGFloat {
         let clamped = min(max(preferred, range.lowerBound), range.upperBound)
-        if !segmentIntersectsAny(CGPoint(x: clamped, y: yMin), CGPoint(x: clamped, y: yMax), rects: obstacles) {
+        if !segmentIntersectsAny(CGPoint(x: clamped, y: yMin), CGPoint(x: clamped, y: yMax),
+                                 obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
             return clamped
         }
-        var candidates: [CGFloat] = []
-        for rect in obstacles where rect.maxY > yMin && rect.minY < yMax {
-            let left = rect.minX - obstacleMargin
-            let right = rect.maxX + obstacleMargin
-            if range.contains(left) { candidates.append(left) }
-            if range.contains(right) { candidates.append(right) }
+        var bestCandidate: CGFloat?
+        var bestDist = CGFloat.infinity
+        for obs in obstacles.byMinY {
+            if obs.minY >= yMax { break }
+            if obs.index == excludeA || obs.index == excludeB || obs.maxY <= yMin { continue }
+            let left = obs.minX - obstacleMargin
+            if range.contains(left) {
+                let dist = abs(left - clamped)
+                if dist < bestDist, !segmentIntersectsAny(CGPoint(x: left, y: yMin), CGPoint(x: left, y: yMax),
+                                                          obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
+                    bestDist = dist
+                    bestCandidate = left
+                }
+            }
+            let right = obs.maxX + obstacleMargin
+            if range.contains(right) {
+                let dist = abs(right - clamped)
+                if dist < bestDist, !segmentIntersectsAny(CGPoint(x: right, y: yMin), CGPoint(x: right, y: yMax),
+                                                          obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
+                    bestDist = dist
+                    bestCandidate = right
+                }
+            }
         }
-        let clear = candidates.filter {
-            !segmentIntersectsAny(CGPoint(x: $0, y: yMin), CGPoint(x: $0, y: yMax), rects: obstacles)
-        }
-        return clear.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
+        return bestCandidate ?? clamped
     }
 
     private static func bestClearHorizontalY(
@@ -448,39 +581,68 @@ public enum EdgeGeometry {
         range: ClosedRange<CGFloat>,
         xMin: CGFloat,
         xMax: CGFloat,
-        obstacles: [CGRect]
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int
     ) -> CGFloat {
         let clamped = min(max(preferred, range.lowerBound), range.upperBound)
-        if !segmentIntersectsAny(CGPoint(x: xMin, y: clamped), CGPoint(x: xMax, y: clamped), rects: obstacles) {
+        if !segmentIntersectsAny(CGPoint(x: xMin, y: clamped), CGPoint(x: xMax, y: clamped),
+                                 obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
             return clamped
         }
-        var candidates: [CGFloat] = []
-        for rect in obstacles where rect.maxX > xMin && rect.minX < xMax {
-            let top = rect.minY - obstacleMargin
-            let bottom = rect.maxY + obstacleMargin
-            if range.contains(top) { candidates.append(top) }
-            if range.contains(bottom) { candidates.append(bottom) }
+        var bestCandidate: CGFloat?
+        var bestDist = CGFloat.infinity
+        for obs in obstacles.byMinX {
+            if obs.minX >= xMax { break }
+            if obs.index == excludeA || obs.index == excludeB || obs.maxX <= xMin { continue }
+            let top = obs.minY - obstacleMargin
+            if range.contains(top) {
+                let dist = abs(top - clamped)
+                if dist < bestDist, !segmentIntersectsAny(CGPoint(x: xMin, y: top), CGPoint(x: xMax, y: top),
+                                                          obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
+                    bestDist = dist
+                    bestCandidate = top
+                }
+            }
+            let bottom = obs.maxY + obstacleMargin
+            if range.contains(bottom) {
+                let dist = abs(bottom - clamped)
+                if dist < bestDist, !segmentIntersectsAny(CGPoint(x: xMin, y: bottom), CGPoint(x: xMax, y: bottom),
+                                                          obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
+                    bestDist = dist
+                    bestCandidate = bottom
+                }
+            }
         }
-        let clear = candidates.filter {
-            !segmentIntersectsAny(CGPoint(x: xMin, y: $0), CGPoint(x: xMax, y: $0), rects: obstacles)
-        }
-        return clear.min { abs($0 - clamped) < abs($1 - clamped) } ?? clamped
+        return bestCandidate ?? clamped
     }
 
-    private static func segmentIntersectsAny(_ a: CGPoint, _ b: CGPoint, rects: [CGRect]) -> Bool {
-        guard !rects.isEmpty else { return false }
-        let minX = min(a.x, b.x)
-        let maxX = max(a.x, b.x)
-        let minY = min(a.y, b.y)
-        let maxY = max(a.y, b.y)
-        for rect in rects {
-            let padded = rect.insetBy(dx: -4, dy: -4)
-            if abs(a.x - b.x) < 0.01 {
-                if a.x > padded.minX && a.x < padded.maxX && maxY > padded.minY && minY < padded.maxY {
+    private static func segmentIntersectsAny(
+        _ a: CGPoint, _ b: CGPoint,
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int
+    ) -> Bool {
+        guard !obstacles.isEmpty else { return false }
+        if abs(a.x - b.x) < 0.01 {
+            let x = a.x
+            let minY = min(a.y, b.y) - 4
+            let maxY = max(a.y, b.y) + 4
+            for obs in obstacles.byMinX {
+                if obs.minX - 4 >= x { break }
+                if obs.index == excludeA || obs.index == excludeB { continue }
+                if obs.maxX + 4 > x && obs.maxY > minY && obs.minY < maxY {
                     return true
                 }
-            } else if abs(a.y - b.y) < 0.01 {
-                if a.y > padded.minY && a.y < padded.maxY && maxX > padded.minX && minX < padded.maxX {
+            }
+        } else if abs(a.y - b.y) < 0.01 {
+            let y = a.y
+            let minX = min(a.x, b.x) - 4
+            let maxX = max(a.x, b.x) + 4
+            for obs in obstacles.byMinY {
+                if obs.minY - 4 >= y { break }
+                if obs.index == excludeA || obs.index == excludeB { continue }
+                if obs.maxY + 4 > y && obs.maxX > minX && obs.minX < maxX {
                     return true
                 }
             }
@@ -488,10 +650,16 @@ public enum EdgeGeometry {
         return false
     }
 
-    private static func polylineIntersectsAny(_ points: [CGPoint], rects: [CGRect]) -> Bool {
-        guard !rects.isEmpty, points.count >= 2 else { return false }
+    private static func polylineIntersectsAny(
+        _ points: [CGPoint],
+        obstacles: ObstacleIndex,
+        excludeA: Int,
+        excludeB: Int
+    ) -> Bool {
+        guard !obstacles.isEmpty, points.count >= 2 else { return false }
         for index in 0..<(points.count - 1) {
-            if segmentIntersectsAny(points[index], points[index + 1], rects: rects) {
+            if segmentIntersectsAny(points[index], points[index + 1],
+                                    obstacles: obstacles, excludeA: excludeA, excludeB: excludeB) {
                 return true
             }
         }
@@ -972,7 +1140,9 @@ extension EdgeGeometry {
 
     /// 批量计算整张图的连线折线，并对共享同侧通道的重叠正交连线自动分道，避免引线挤在一起。
     public static func polylines(in graph: Graph) -> [String: [CGPoint]] {
-        let nodesByID = graph.nodesByID
+        guard !graph.edges.isEmpty else { return [:] }
+        let indexByID = graph.indexOfNode
+        let obstacleIndex = ObstacleIndex(nodes: graph.nodes)
         var routes: [String: [CGPoint]] = [:]
         routes.reserveCapacity(graph.edges.count)
 
@@ -991,11 +1161,32 @@ extension EdgeGeometry {
         var horizontalCorridors: [Corridor] = []
 
         for edge in graph.edges {
-            guard let from = nodesByID[edge.from.node], let to = nodesByID[edge.to.node] else { continue }
-            let pts = polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+            guard let fromIdx = indexByID[edge.from.node], let toIdx = indexByID[edge.to.node] else { continue }
+            let from = graph.nodes[fromIdx]
+            let to = graph.nodes[toIdx]
+            let rawFrom = edge.from.port ?? .auto
+            let rawTo = edge.to.port ?? .auto
+            let fromPort = resolvedPort(rawFrom, from: from, toward: to)
+            let toPort = resolvedPort(rawTo, from: to, toward: from)
+            let ornament = edge.ornament
+            let pts: [CGPoint]
+            if edge.effectiveKind != .orthogonal || ornament == .curve || ornament == .block || ornament == .link {
+                let start = anchor(node: from, port: fromPort, toward: to)
+                let end = anchor(node: to, port: toPort, toward: from)
+                pts = ornament == .curve ? curvedPoints(from: start, to: end) : [start, end]
+            } else if let manual = edge.waypoints, !manual.isEmpty {
+                let start = anchor(node: from, port: fromPort, toward: to)
+                let end = anchor(node: to, port: toPort, toward: from)
+                pts = manualOrthogonalPolyline(from: start, fromPort: fromPort, to: end, toPort: toPort, waypoints: manual)
+            } else {
+                pts = polyline(
+                    for: edge, from: from, to: to,
+                    rawFrom: rawFrom, rawTo: rawTo, fromPort: fromPort, toPort: toPort,
+                    obstacles: obstacleIndex, excludeA: fromIdx, excludeB: toIdx
+                )
+            }
             routes[edge.id] = pts
 
-            let ornament = edge.ornament
             guard edge.waypoints == nil,
                   edge.effectiveKind == .orthogonal,
                   ornament != .curve, ornament != .block, ornament != .link,
@@ -1031,7 +1222,6 @@ extension EdgeGeometry {
         }
 
         guard verticalCorridors.count > 1 || horizontalCorridors.count > 1 else { return routes }
-        let allNodeRects = graph.nodes.map { $0.rect.cgRect }
         let baseLaneSpacing: CGFloat = 24
         let labeledLaneSpacing: CGFloat = 30
 
@@ -1063,12 +1253,12 @@ extension EdgeGeometry {
                             if isVertical {
                                 current.coord = clearVerticalCorridor(
                                     startingAt: current.coord, yMin: current.spanMin, yMax: current.spanMax,
-                                    direction: direction, obstacles: allNodeRects
+                                    direction: direction, obstacles: obstacleIndex, excludeA: -1, excludeB: -1
                                 )
                             } else {
                                 current.coord = clearHorizontalCorridor(
                                     startingAt: current.coord, xMin: current.spanMin, xMax: current.spanMax,
-                                    direction: direction, obstacles: allNodeRects
+                                    direction: direction, obstacles: obstacleIndex, excludeA: -1, excludeB: -1
                                 )
                             }
                             conflictFound = true

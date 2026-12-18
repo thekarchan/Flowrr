@@ -1,6 +1,6 @@
 import AppKit
 
-public struct TextWidthLimits: Equatable {
+public struct TextWidthLimits: Equatable, Hashable {
     public let minimum: Double
     public let maximum: Double
 
@@ -77,10 +77,17 @@ public enum TextMeasurer {
         limits: TextWidthLimits = TextWidthLimits(),
         font: NSFont = .systemFont(ofSize: fontSize)
     ) -> Size2 {
+        let key = FontMeasureKey(
+            text: text, widthMode: widthMode, fixedWidth: fixedWidth, limits: limits,
+            fontName: font.fontName, pointSize: font.pointSize
+        )
+        if let cached = cache.measure(for: key) { return cached }
         let content = text.isEmpty ? " " : text
         let attributed = NSAttributedString(string: content, attributes: attributes(font: font, alignment: .center))
-        return measure(attributed: attributed, pointSize: font.pointSize,
-                       widthMode: widthMode, fixedWidth: fixedWidth, limits: limits)
+        let result = measure(attributed: attributed, pointSize: font.pointSize,
+                             widthMode: widthMode, fixedWidth: fixedWidth, limits: limits)
+        cache.store(result, for: key)
+        return result
     }
 
     public static func measure(
@@ -90,10 +97,16 @@ public enum TextMeasurer {
         limits: TextWidthLimits = TextWidthLimits(),
         style: NodeTextStyle
     ) -> Size2 {
+        let key = StyleMeasureKey(
+            text: text, widthMode: widthMode, fixedWidth: fixedWidth, limits: limits, style: style
+        )
+        if let cached = cache.measure(for: key) { return cached }
         let content = text.isEmpty ? " " : text
         let attributed = style.attributedString(for: content, alignment: .center)
-        return measure(attributed: attributed, pointSize: style.size,
-                       widthMode: widthMode, fixedWidth: fixedWidth, limits: limits)
+        let result = measure(attributed: attributed, pointSize: style.size,
+                             widthMode: widthMode, fixedWidth: fixedWidth, limits: limits)
+        cache.store(result, for: key)
+        return result
     }
 
     private static func measure(
@@ -104,6 +117,7 @@ public enum TextMeasurer {
         limits: TextWidthLimits
     ) -> Size2 {
         let width: CGFloat
+        let measured: CGSize
         switch widthMode {
         case .fixed:
             if let fixedWidth, fixedWidth.isFinite {
@@ -111,14 +125,16 @@ public enum TextMeasurer {
             } else {
                 width = maxNodeWidth
             }
+            let contentWidth = max(1, width - insetX * 2)
+            measured = boundingSize(attributed, width: contentWidth)
         case .auto, .minmax:
             let active = widthMode == .auto ? TextWidthLimits() : limits
             let singleLine = boundingSize(attributed, width: .greatestFiniteMagnitude)
             width = min(max(singleLine.width + insetX * 2, active.minimum), active.maximum)
+            let contentWidth = max(1, width - insetX * 2)
+            measured = singleLine.width <= contentWidth ? singleLine : boundingSize(attributed, width: contentWidth)
         }
 
-        let contentWidth = max(1, width - insetX * 2)
-        let measured = boundingSize(attributed, width: contentWidth)
         let height = quantize(Double(measured.height + insetY * 2))
         return Size2(w: quantize(width), h: max(height, quantize(Double(insetY * 2 + pointSize))))
     }
@@ -230,19 +246,82 @@ public enum TextMeasurer {
 
     // MARK: 私有
 
+    private struct FontMeasureKey: Hashable {
+        let text: String
+        let widthMode: WidthMode
+        let fixedWidth: Double?
+        let limits: TextWidthLimits
+        let fontName: String
+        let pointSize: CGFloat
+    }
+
+    private struct StyleMeasureKey: Hashable {
+        let text: String
+        let widthMode: WidthMode
+        let fixedWidth: Double?
+        let limits: TextWidthLimits
+        let style: NodeTextStyle
+    }
+
+    private final class Cache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fontMeasures: [FontMeasureKey: Size2] = [:]
+        private var styleMeasures: [StyleMeasureKey: Size2] = [:]
+        private let storage = NSTextStorage()
+        private let layout = NSLayoutManager()
+        private let container: NSTextContainer
+
+        init() {
+            container = NSTextContainer(
+                size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            )
+            container.lineFragmentPadding = 0
+            container.widthTracksTextView = false
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+        }
+
+        func measure(for key: FontMeasureKey) -> Size2? {
+            lock.lock()
+            defer { lock.unlock() }
+            return fontMeasures[key]
+        }
+
+        func store(_ value: Size2, for key: FontMeasureKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            if fontMeasures.count >= 4096 { fontMeasures.removeAll(keepingCapacity: true) }
+            fontMeasures[key] = value
+        }
+
+        func measure(for key: StyleMeasureKey) -> Size2? {
+            lock.lock()
+            defer { lock.unlock() }
+            return styleMeasures[key]
+        }
+
+        func store(_ value: Size2, for key: StyleMeasureKey) {
+            lock.lock()
+            defer { lock.unlock() }
+            if styleMeasures.count >= 4096 { styleMeasures.removeAll(keepingCapacity: true) }
+            styleMeasures[key] = value
+        }
+
+        func boundingSize(_ attributed: NSAttributedString, width: CGFloat) -> CGSize {
+            lock.lock()
+            defer { lock.unlock() }
+            container.containerSize = CGSize(width: width, height: .greatestFiniteMagnitude)
+            storage.setAttributedString(attributed)
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container)
+            return CGSize(width: ceil(used.width), height: ceil(used.height))
+        }
+    }
+
+    private static let cache = Cache()
+
     private static func boundingSize(_ attributed: NSAttributedString, width: CGFloat) -> CGSize {
-        let storage = NSTextStorage(attributedString: attributed)
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(
-            size: CGSize(width: width, height: .greatestFiniteMagnitude)
-        )
-        container.lineFragmentPadding = 0
-        container.widthTracksTextView = false
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
-        let used = layout.usedRect(for: container)
-        return CGSize(width: ceil(used.width), height: ceil(used.height))
+        cache.boundingSize(attributed, width: width)
     }
 
     private static func quantize(_ value: Double, step: Double = 0.5) -> Double {

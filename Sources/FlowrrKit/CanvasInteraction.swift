@@ -301,20 +301,49 @@ public enum CanvasInteraction {
                width: abs(end.x - start.x), height: abs(end.y - start.y))
     }
 
-    public static func objectIDs(in rect: CGRect, graph: Graph) -> Set<String> {
+    public static func objectIDs(
+        in rect: CGRect,
+        graph: Graph,
+        routes precomputedRoutes: [String: [CGPoint]]? = nil
+    ) -> Set<String> {
         guard !rect.isEmpty else { return [] }
-        let nodes = graph.nodesByID
         let selectedNodes = nodeIDs(in: rect, among: graph.nodes)
-        let groups = GraphGrouping.bounds(in: graph).compactMap { rect.contains($0.value) ? $0.key : nil }
-        let contents = GraphOperations.includingGroupContents(selectedNodes.union(groups), in: graph)
-        let routes = EdgeGeometry.polylines(in: graph)
-        let edges = graph.edges.compactMap { edge -> String? in
-            if contents.contains(edge.from.node), contents.contains(edge.to.node) { return edge.id }
-            guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { return nil }
-            let points = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
-            return !points.isEmpty && points.allSatisfy(rect.contains) ? edge.id : nil
+        let groups = graph.groups.isEmpty
+            ? []
+            : GraphGrouping.bounds(in: graph).compactMap { rect.contains($0.value) ? $0.key : nil }
+        let contents = graph.groups.isEmpty
+            ? selectedNodes
+            : GraphOperations.includingGroupContents(selectedNodes.union(groups), in: graph)
+        guard !graph.edges.isEmpty else { return selectedNodes.union(groups) }
+
+        var selectedEdges: [String] = []
+        var unresolvedEdges: [Edge] = []
+        for edge in graph.edges {
+            if contents.contains(edge.from.node), contents.contains(edge.to.node) {
+                selectedEdges.append(edge.id)
+            } else {
+                unresolvedEdges.append(edge)
+            }
         }
-        return selectedNodes.union(groups).union(edges)
+        if !unresolvedEdges.isEmpty {
+            let routes = precomputedRoutes ?? EdgeGeometry.polylines(in: graph)
+            var nodesByID: [String: Node]?
+            for edge in unresolvedEdges {
+                let points: [CGPoint]
+                if let cached = routes[edge.id] {
+                    points = cached
+                } else {
+                    let nodes = nodesByID ?? graph.nodesByID
+                    nodesByID = nodes
+                    guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
+                    points = EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
+                }
+                if !points.isEmpty && points.allSatisfy(rect.contains) {
+                    selectedEdges.append(edge.id)
+                }
+            }
+        }
+        return selectedNodes.union(groups).union(selectedEdges)
     }
 
     public static func nodeIDs(in rect: CGRect, among nodes: [Node]) -> Set<String> {

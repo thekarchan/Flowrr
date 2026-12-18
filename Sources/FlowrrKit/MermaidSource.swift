@@ -877,16 +877,62 @@ public extension MermaidSource {
     /// Fast path for a single node label edit. A local parse revalidates the entire
     /// definition. Structural edits and ambiguous definitions use the full grammar.
     func revising(_ original: String, to edited: String) throws -> MermaidSource {
-        let before = original as NSString
-        let after = edited as NSString
-        let start = before.commonPrefix(with: edited, options: .literal).utf16.count
-        var end = before.length
-        var newEnd = after.length
-        while end > start, newEnd > start, before.character(at: end - 1) == after.character(at: newEnd - 1) {
-            end -= 1
-            newEnd -= 1
+        if original == edited { return self }
+
+        var origCopy = original
+        var editCopy = edited
+        let (start, end, newEnd): (Int, Int, Int) = origCopy.withUTF8 { a in
+            editCopy.withUTF8 { b in
+                let aCount = a.count
+                let bCount = b.count
+                let minCount = min(aCount, bCount)
+
+                var prefix = 0
+                while prefix < minCount && a[prefix] == b[prefix] {
+                    prefix &+= 1
+                }
+                // Snap back to UTF-8 scalar boundary in both buffers
+                while prefix > 0 && ((prefix < aCount && (a[prefix] & 0xC0) == 0x80)
+                                     || (prefix < bCount && (b[prefix] & 0xC0) == 0x80)) {
+                    prefix &-= 1
+                }
+
+                var aEnd = aCount
+                var bEnd = bCount
+                while aEnd > prefix && bEnd > prefix && a[aEnd &- 1] == b[bEnd &- 1] {
+                    aEnd &-= 1
+                    bEnd &-= 1
+                }
+                // Snap forward to UTF-8 scalar boundary so suffix starts on a lead byte
+                while aEnd < aCount && bEnd < bCount && ((a[aEnd] & 0xC0) == 0x80 || (b[bEnd] & 0xC0) == 0x80) {
+                    aEnd &+= 1
+                    bEnd &+= 1
+                }
+
+                @inline(__always)
+                func utf16Count(_ buf: UnsafeBufferPointer<UInt8>, _ lo: Int, _ hi: Int) -> Int {
+                    var count = 0
+                    var i = lo
+                    while i < hi {
+                        let byte = buf[i]
+                        if byte < 0x80 {
+                            count &+= 1
+                        } else if byte >= 0xC0 {
+                            count &+= byte >= 0xF0 ? 2 : 1
+                        }
+                        i &+= 1
+                    }
+                    return count
+                }
+
+                let start16 = utf16Count(a, 0, prefix)
+                let end16 = start16 &+ utf16Count(a, prefix, aEnd)
+                let newEnd16 = start16 &+ utf16Count(b, prefix, bEnd)
+                return (start16, end16, newEnd16)
+            }
         }
         if start == end, start == newEnd { return self }
+        let after = edited as NSString
         guard let reference = references.first(where: { reference in
             if case .node = reference.object, let label = reference.label {
                 return start >= label.location && end <= NSMaxRange(label)

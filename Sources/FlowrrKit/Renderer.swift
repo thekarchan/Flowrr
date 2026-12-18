@@ -30,17 +30,24 @@ public enum Renderer {
 
         private var blocks: [TextKey: TextLayout.Block] = [:]
         private var edgeLayouts: [String: (key: EdgeLayoutKey, layout: EdgeLayout)] = [:]
-        private var graphRoutes: (hash: Int, routes: [String: [CGPoint]])?
+        private var graphRoutes: (hash: Int, nodesByID: [String: Node], routes: [String: [CGPoint]])?
         private var labels: [LabelKey: LabelLayout] = [:]
 
         public init() {}
 
-        fileprivate func routes(for graph: Graph) -> [String: [CGPoint]] {
+        public func routes(for graph: Graph) -> [String: [CGPoint]] {
+            cachedGraphData(for: graph).routes
+        }
+
+        fileprivate func cachedGraphData(for graph: Graph) -> (nodesByID: [String: Node], routes: [String: [CGPoint]]) {
             let hash = Renderer.graphRoutingHash(for: graph)
-            if let cached = graphRoutes, cached.hash == hash { return cached.routes }
+            if let cached = graphRoutes, cached.hash == hash {
+                return (cached.nodesByID, cached.routes)
+            }
+            let nodesByID = graph.nodesByID
             let computed = EdgeGeometry.polylines(in: graph)
-            graphRoutes = (hash, computed)
-            return computed
+            graphRoutes = (hash, nodesByID, computed)
+            return (nodesByID, computed)
         }
 
         fileprivate func block(for node: Node, width: CGFloat, color: NSColor) -> TextLayout.Block {
@@ -171,12 +178,13 @@ public enum Renderer {
         let visible = viewport.insetBy(dx: -18, dy: -18)
         let selectionWidth = 1.5 / transform.zoom
         let selectionPhase = selectionDashPhase(distance: flowDistance, zoom: transform.zoom)
-        let nodesByID: [String: Node]? = (!document.graph.groups.isEmpty || !document.graph.edges.isEmpty)
-            ? document.graph.nodesByID : nil
+        let cachedGraph = (!document.graph.edges.isEmpty) ? cache?.cachedGraphData(for: document.graph) : nil
+        let nodesByID: [String: Node] = cachedGraph?.nodesByID ?? (document.graph.edges.isEmpty ? [:] : document.graph.nodesByID)
         drawGroups(document.graph, theme: theme, visible: visible, selection: selection,
                    selectionWidth: selectionWidth, selectionPhase: selectionPhase,
                    hiddenTitleGroupID: hiddenTitleGroupID, zoom: transform.zoom)
-        drawEdges(document.graph, nodesByID: nodesByID ?? [:], theme: theme, visible: visible, cache: cache,
+        drawEdges(document.graph, nodesByID: nodesByID, precomputedRoutes: cachedGraph?.routes,
+                  theme: theme, visible: visible, cache: cache,
                   selection: selection, selectionWidth: selectionWidth, selectionPhase: selectionPhase,
                   hiddenLabelEdgeID: hiddenLabelEdgeID,
                   flowBranches: flowBranches, flowDistance: flowDistance, zoom: transform.zoom)
@@ -270,8 +278,19 @@ public enum Renderer {
         return bounds
     }
 
+    @inline(__always)
+    private static func lineCount(of text: String?) -> Int {
+        guard let text, !text.isEmpty else { return 0 }
+        var lines = 1
+        for byte in text.utf8 where byte == 0x0A {
+            lines &+= 1
+        }
+        return lines
+    }
+
     private static func drawEdges(
-        _ graph: Graph, nodesByID nodes: [String: Node], theme: Theme, visible: CGRect, cache: Cache?, selection: Set<String>,
+        _ graph: Graph, nodesByID nodes: [String: Node], precomputedRoutes: [String: [CGPoint]]? = nil,
+        theme: Theme, visible: CGRect, cache: Cache?, selection: Set<String>,
         selectionWidth: CGFloat, selectionPhase: CGFloat,
         hiddenLabelEdgeID: String?,
         flowBranches: [String: FlowTrace.Branch], flowDistance: CGFloat, zoom: CGFloat
@@ -281,7 +300,7 @@ public enum Renderer {
         let flowDash: [CGFloat] = [7 / zoom, 5 / zoom]
         let flowPhase = -flowDistance.truncatingRemainder(dividingBy: 12) / zoom
         let selectionDash: [CGFloat] = selectionDashPattern.map { $0 / zoom }
-        let routes = cache?.routes(for: graph) ?? EdgeGeometry.polylines(in: graph)
+        let routes = precomputedRoutes ?? cache?.routes(for: graph) ?? EdgeGeometry.polylines(in: graph)
         for edge in graph.edges {
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
             let pts = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
@@ -290,9 +309,9 @@ public enum Renderer {
             let labelCount = max(edge.label?.utf16.count ?? 0, edge.sourceLabel?.utf16.count ?? 0,
                                  edge.targetLabel?.utf16.count ?? 0)
             let labelLines = max(
-                edge.label?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0,
-                edge.sourceLabel?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0,
-                edge.targetLabel?.split(separator: "\n", omittingEmptySubsequences: false).count ?? 0
+                lineCount(of: edge.label),
+                lineCount(of: edge.sourceLabel),
+                lineCount(of: edge.targetLabel)
             )
             let labelAllowanceX = CGFloat(labelCount) * labelFontSize
             let labelAllowanceY: CGFloat = labelLines > 0 ? CGFloat(labelLines) * (labelFontSize + edgeLabelLineSpacing + 6) : 0
@@ -496,22 +515,50 @@ public enum Renderer {
         ]
     }
 
+    private struct EdgeLabelSizeKey: Hashable {
+        let text: String
+        let zoom: CGFloat
+    }
+
+    private final class EdgeLabelSizeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var sizes: [EdgeLabelSizeKey: CGSize] = [:]
+        private let storage = NSTextStorage()
+        private let layout = NSLayoutManager()
+        private let container: NSTextContainer
+
+        init() {
+            container = NSTextContainer(
+                size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+            )
+            container.lineFragmentPadding = 0
+            container.widthTracksTextView = false
+            layout.addTextContainer(container)
+            storage.addLayoutManager(layout)
+        }
+
+        func size(for text: String, zoom: CGFloat) -> CGSize {
+            let key = EdgeLabelSizeKey(text: text, zoom: zoom)
+            lock.lock()
+            defer { lock.unlock() }
+            if let cached = sizes[key] { return cached }
+            let content = text.isEmpty ? " " : (text.hasSuffix("\n") ? text + " " : text)
+            let string = NSAttributedString(string: content, attributes: Renderer.edgeLabelAttributes(color: .labelColor, zoom: zoom))
+            storage.setAttributedString(string)
+            layout.ensureLayout(for: container)
+            let used = layout.usedRect(for: container)
+            let result = CGSize(width: ceil(used.width), height: ceil(used.height))
+            if sizes.count >= 4096 { sizes.removeAll(keepingCapacity: true) }
+            sizes[key] = result
+            return result
+        }
+    }
+
+    private static let edgeLabelSizeCache = EdgeLabelSizeCache()
+
     /// 测量连线标签尺寸（支持手动换行 `\n` 多行居中，画布绘制、命中检测与内联编辑共用）。
     public static func edgeLabelSize(for text: String, zoom: CGFloat = 1) -> CGSize {
-        let content = text.isEmpty ? " " : (text.hasSuffix("\n") ? text + " " : text)
-        let string = NSAttributedString(string: content, attributes: edgeLabelAttributes(color: .labelColor, zoom: zoom))
-        let storage = NSTextStorage(attributedString: string)
-        let layout = NSLayoutManager()
-        let container = NSTextContainer(
-            size: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
-        )
-        container.lineFragmentPadding = 0
-        container.widthTracksTextView = false
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        layout.ensureLayout(for: container)
-        let used = layout.usedRect(for: container)
-        return CGSize(width: ceil(used.width), height: ceil(used.height))
+        edgeLabelSizeCache.size(for: text, zoom: zoom)
     }
 
     private static func makeLabelLayout(_ text: String, color: NSColor) -> LabelLayout {
@@ -544,6 +591,13 @@ public enum Renderer {
         selection: Set<String>, selectionWidth: CGFloat, selectionPhase: CGFloat, zoom: CGFloat
     ) {
         let selectionDash: [CGFloat] = selectionDashPattern.map { $0 / zoom }
+        let sharedShadow: NSShadow? = theme.nodeShadow.map { color in
+            let drop = NSShadow()
+            drop.shadowColor = color
+            drop.shadowOffset = NSSize(width: 0, height: -1.5)
+            drop.shadowBlurRadius = 4
+            return drop
+        }
         for node in nodes {
             let rect = node.rect.cgRect
             guard visible.intersects(rect) else { continue }
@@ -553,7 +607,7 @@ public enum Renderer {
             let nodeText = appearance.color("color") ?? (node.customColorHex != nil ? theme.contrastingText(on: effectiveFill) : theme.nodeText)
             let shapeOutline = drawShapeReturningOutline(
                 for: node, fill: effectiveFill, stroke: appearance.color("stroke") ?? colors.stroke,
-                lineWidth: appearance.width ?? 1, shadow: theme.nodeShadow, dash: appearance.dash ?? []
+                lineWidth: appearance.width ?? 1, shadow: sharedShadow, dash: appearance.dash ?? []
             )
             if selection.contains(node.id), node.id != hiddenTextNodeID {
                 let outline = nodeOutline(for: node, expansion: 2.5 / zoom)
@@ -676,45 +730,55 @@ public enum Renderer {
         for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1,
         shadow: NSColor? = nil, dash: [CGFloat] = []
     ) {
-        _ = drawShapeReturningOutline(for: node, fill: fill, stroke: stroke, lineWidth: lineWidth, shadow: shadow, dash: dash)
+        let drop: NSShadow? = shadow.map { color in
+            let s = NSShadow()
+            s.shadowColor = color
+            s.shadowOffset = NSSize(width: 0, height: -1.5)
+            s.shadowBlurRadius = 4
+            return s
+        }
+        _ = drawShapeReturningOutline(for: node, fill: fill, stroke: stroke, lineWidth: lineWidth, shadow: drop, dash: dash)
     }
 
     private static func drawShapeReturningOutline(
         for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1,
-        shadow: NSColor? = nil, dash: [CGFloat] = []
+        shadow: NSShadow? = nil, dash: [CGFloat] = []
     ) -> CGPath {
         let shape = node.effectiveShape
         let geometry = ShapeGeometry.make(shape, in: node.rect.cgRect)
+        guard let context = NSGraphicsContext.current else { return geometry.outline }
+        let cg = context.cgContext
         stroke.setStroke()
         if !geometry.outline.isEmpty {
-            let outline = NSBezierPath(cgPath: geometry.outline)
             if shape.drawsFill {
-                if let shadow, let context = NSGraphicsContext.current {
+                if let shadow {
                     context.saveGraphicsState()
-                    let drop = NSShadow()
-                    drop.shadowColor = shadow
-                    drop.shadowOffset = NSSize(width: 0, height: -1.5)
-                    drop.shadowBlurRadius = 4
-                    drop.set()
+                    shadow.set()
                     fill.setFill()
-                    outline.fill()
+                    cg.addPath(geometry.outline)
+                    cg.fillPath()
                     context.restoreGraphicsState()
                 } else {
                     fill.setFill()
-                    outline.fill()
+                    cg.addPath(geometry.outline)
+                    cg.fillPath()
                 }
             }
-            outline.lineWidth = lineWidth
-            outline.setLineDash(dash, count: dash.count, phase: 0)
-            outline.lineJoinStyle = .round
-            outline.stroke()
+            cg.setLineWidth(lineWidth)
+            cg.setLineJoin(.round)
+            cg.setLineDash(phase: 0, lengths: dash)
+            cg.addPath(geometry.outline)
+            cg.strokePath()
+            if !dash.isEmpty {
+                cg.setLineDash(phase: 0, lengths: [])
+            }
         }
         if !geometry.details.isEmpty {
-            let details = NSBezierPath(cgPath: geometry.details)
-            details.lineWidth = lineWidth
-            details.lineJoinStyle = .round
-            details.lineCapStyle = .round
-            details.stroke()
+            cg.setLineWidth(lineWidth)
+            cg.setLineJoin(.round)
+            cg.setLineCap(.round)
+            cg.addPath(geometry.details)
+            cg.strokePath()
         }
         return geometry.outline
     }
