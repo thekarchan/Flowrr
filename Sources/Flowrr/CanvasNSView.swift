@@ -974,25 +974,12 @@ final class CanvasNSView: NSView {
             guard !rect.isEmpty else { return }
             let viewRect = CGRect(origin: transform.viewPoint(rect.origin),
                                   size: CGSize(width: rect.width * transform.zoom, height: rect.height * transform.zoom))
-            let mask = NSBezierPath(rect: bounds)
-            mask.appendRect(viewRect)
-            mask.windingRule = .evenOdd
-            NSColor.black.withAlphaComponent(0.10).setFill()
-            mask.fill()
-
-            if let context = NSGraphicsContext.current {
-                context.saveGraphicsState()
-                let shadow = NSShadow()
-                shadow.shadowColor = NSColor.black.withAlphaComponent(0.14)
-                shadow.shadowOffset = .zero
-                shadow.shadowBlurRadius = 2
-                shadow.set()
-                let border = NSBezierPath(rect: viewRect)
-                border.lineWidth = 1.5
-                NSColor.white.setStroke()
-                border.stroke()
-                context.restoreGraphicsState()
-            }
+            let box = NSBezierPath(roundedRect: viewRect, xRadius: 2, yRadius: 2)
+            theme.selection.withAlphaComponent(0.10).setFill()
+            box.fill()
+            theme.selection.withAlphaComponent(0.85).setStroke()
+            box.lineWidth = 1
+            box.stroke()
         case .nodes(let drag):
             let path = NSBezierPath()
             if let x = drag.adjustment?.guideX {
@@ -1824,8 +1811,11 @@ final class CanvasNSView: NSView {
                 currentWaypoints: waypoints.isEmpty ? nil : waypoints,
                 dragged: true
             )
-        case .marquee(let start, let original, let additive, _):
-            let rect = CanvasInteraction.marquee(from: start, to: documentPoint(event))
+        case .marquee(let start, let original, let additive, let currentRect):
+            let current = documentPoint(event)
+            let isActive = !currentRect.isEmpty || hypot(current.x - start.x, current.y - start.y) * transform.zoom >= 4
+            guard isActive else { return }
+            let rect = CanvasInteraction.marquee(from: start, to: current)
             let routes = renderCache.routes(for: flow.graph)
             let enclosed = CanvasInteraction.objectIDs(in: rect, graph: flow.graph, routes: routes)
             selection = additive ? original.union(enclosed) : enclosed
