@@ -12,20 +12,32 @@ final class ThemeTests: XCTestCase {
                                                  isEmphasized: false)
                     let lane = try composite(theme.laneFill, over: theme.canvas)
                     let status = "\(id) \(appearance), increasedContrast=\(increased)"
+                    let strictBoundary = id == .contrast || increased
+                    let edgeColor = try XCTUnwrap(theme.edge.usingColorSpace(.sRGB))
+                    XCTAssertEqual(edgeColor.alphaComponent, 1, accuracy: 0.001, "Edges should stay opaque to avoid dark overlap artifacts (\(status))")
+
                     for background in [theme.canvas, lane, theme.nodeFill, theme.noteFill] {
-                        XCTAssertGreaterThanOrEqual(try contrast(theme.nodeStroke, on: background), 3, status)
+                        if strictBoundary {
+                            XCTAssertGreaterThanOrEqual(try contrast(theme.nodeStroke, on: background), 3, status)
+                        } else {
+                            XCTAssertGreaterThanOrEqual(try contrast(theme.nodeStroke, on: background), 1.3, status)
+                        }
                         XCTAssertGreaterThanOrEqual(try contrast(theme.selection, on: background), 3, status)
                         XCTAssertGreaterThanOrEqual(try contrast(inactive.selection, on: background), 3, status)
                         XCTAssertGreaterThanOrEqual(try contrast(theme.nodeText, on: background), 4.5, status)
                     }
-                    XCTAssertGreaterThanOrEqual(try contrast(theme.edge, on: lane), 3, status)
+                    XCTAssertGreaterThanOrEqual(try contrast(theme.edge, on: lane), strictBoundary ? 3 : 2.3, status)
                     XCTAssertGreaterThanOrEqual(try contrast(theme.groupTitle, on: lane), 4.5, status)
                     XCTAssertGreaterThanOrEqual(try contrast(theme.edgeLabel, on: theme.edgeLabelBackground), 4.5, status)
                     for color in NodeColor.allCases {
                         let style = theme.nodeColors(for: color)
                         let colorStatus = "\(status) color=\(color.rawValue)"
-                        XCTAssertGreaterThanOrEqual(try contrast(style.stroke, on: theme.canvas), 3, colorStatus)
-                        XCTAssertGreaterThanOrEqual(try contrast(style.stroke, on: style.fill), 3, colorStatus)
+                        if strictBoundary {
+                            XCTAssertGreaterThanOrEqual(try contrast(style.stroke, on: theme.canvas), 3, colorStatus)
+                            XCTAssertGreaterThanOrEqual(try contrast(style.stroke, on: style.fill), 3, colorStatus)
+                        } else {
+                            XCTAssertGreaterThanOrEqual(try contrast(style.stroke, on: style.fill), 1.3, colorStatus)
+                        }
                         XCTAssertGreaterThanOrEqual(try contrast(theme.nodeText, on: style.fill), 4.5, colorStatus)
                     }
                 }

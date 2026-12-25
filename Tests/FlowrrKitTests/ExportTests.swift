@@ -289,7 +289,8 @@ final class ExportTests: XCTestCase {
         let inactive = Theme.resolve(.mono, appearance: .dark, isEmphasized: false)
 
         XCTAssertNotEqual(standard.nodeStroke, highContrast.nodeStroke)
-        XCTAssertGreaterThan(highContrast.edge.alphaComponent, standard.edge.alphaComponent)
+        XCTAssertNotEqual(standard.edge, highContrast.edge)
+        XCTAssertEqual(standard.edge.alphaComponent, 1, accuracy: 0.001)
         XCTAssertNotEqual(Theme.resolve(.mono, appearance: .dark, isEmphasized: true).selection, inactive.selection)
     }
 
@@ -315,8 +316,9 @@ final class ExportTests: XCTestCase {
         XCTAssertEqual(decoded.graph.nodes.first?.nodeColor, .blue)
 
         let svg = SVGExporter.svg(document: decoded, options: ExportOptions(fillBackground: false))
-        XCTAssertTrue(svg.contains("#E8F3FF"))
-        XCTAssertTrue(svg.contains("#4F84CE"))
+        let blue = Theme.resolve(.mono, appearance: .light).nodeColors(for: .blue)
+        XCTAssertTrue(svg.contains(try XCTUnwrap(Theme.hexString(for: blue.fill))))
+        XCTAssertTrue(svg.contains(try XCTUnwrap(Theme.hexString(for: blue.stroke))))
 
         node.customColorHex = "#FFD6E0"
         let customSVG = SVGExporter.svg(document: FlowDocument(graph: Graph(nodes: [node])),

@@ -14,6 +14,7 @@ public enum Appearance {
 public struct Theme {
     public let id: ThemeID
     public let appearance: Appearance
+    public let increasedContrast: Bool
 
     public struct NodeColorStyle: Equatable {
         public let fill: NSColor
@@ -53,53 +54,108 @@ public struct Theme {
         let fill: NSColor
         let noteFill: NSColor
         let baseStroke: NSColor
+        let highContrastStroke: NSColor
+        let baseEdge: NSColor
+        let highContrastEdge: NSColor
+        let baseGroupStroke: NSColor
         let text: NSColor
+        let shadow: NSColor?
 
         switch (themeID, appearance) {
         case (.mono, .light):
-            canvas = rgb(0xFFFFFF); fill = rgb(0xFFFFFF); noteFill = rgb(0xF5F5F7); baseStroke = rgb(0x8D8D93); text = rgb(0x1C1C1E)
+            canvas = rgb(0xF7F8FA)
+            fill = rgb(0xFFFFFF)
+            noteFill = rgb(0xF2F4F8)
+            baseStroke = rgb(0xCDD4DF)
+            highContrastStroke = rgb(0x6E7480)
+            baseEdge = rgb(0x8B95A5)
+            highContrastEdge = rgb(0x4C5361)
+            baseGroupStroke = rgb(0xC5CDD9)
+            text = rgb(0x181C24)
+            shadow = rgb(0x0F172A, alpha: 0.065)
         case (.mono, .dark):
-            canvas = rgb(0x141416); fill = rgb(0x1E1E22); noteFill = rgb(0x222227); baseStroke = rgb(0x6B6B74)
-            text = increasedContrast ? rgb(0xF2F2F7) : rgb(0xDCDCE2)
+            canvas = rgb(0x131519)
+            fill = rgb(0x1D2027)
+            noteFill = rgb(0x232731)
+            baseStroke = rgb(0x383E4C)
+            highContrastStroke = rgb(0x8A92A3)
+            baseEdge = rgb(0x6B7385)
+            highContrastEdge = rgb(0xA2AAB9)
+            baseGroupStroke = rgb(0x333845)
+            text = increasedContrast ? rgb(0xF4F6FA) : rgb(0xE5E8F0)
+            shadow = rgb(0x000000, alpha: 0.32)
         case (.paper, .light):
-            canvas = rgb(0xFBFAF7); fill = rgb(0xFFFFFF); noteFill = rgb(0xF6F1E4); baseStroke = rgb(0x90897C); text = rgb(0x1F1D18)
+            canvas = rgb(0xF8F6F1)
+            fill = rgb(0xFFFFFF)
+            noteFill = rgb(0xF4EFE2)
+            baseStroke = rgb(0xD4CEC2)
+            highContrastStroke = rgb(0x736C60)
+            baseEdge = rgb(0x9A9386)
+            highContrastEdge = rgb(0x5A5449)
+            baseGroupStroke = rgb(0xCBC4B7)
+            text = rgb(0x23201B)
+            shadow = rgb(0x2C2416, alpha: 0.065)
         case (.paper, .dark):
-            canvas = rgb(0x181713); fill = rgb(0x22201A); noteFill = rgb(0x27241D); baseStroke = rgb(0x756F61)
-            text = increasedContrast ? rgb(0xF5F1E8) : rgb(0xE3DDD2)
+            canvas = rgb(0x171613)
+            fill = rgb(0x22201C)
+            noteFill = rgb(0x292620)
+            baseStroke = rgb(0x423E36)
+            highContrastStroke = rgb(0x948D7F)
+            baseEdge = rgb(0x7A7366)
+            highContrastEdge = rgb(0xABA496)
+            baseGroupStroke = rgb(0x3B3730)
+            text = increasedContrast ? rgb(0xF6F2EA) : rgb(0xE8E3D9)
+            shadow = rgb(0x000000, alpha: 0.34)
         case (.contrast, .light):
-            canvas = rgb(0xFFFFFF); fill = rgb(0xFFFFFF); noteFill = rgb(0xFFFFFF); baseStroke = rgb(0x000000); text = rgb(0x000000)
+            canvas = rgb(0xFFFFFF)
+            fill = rgb(0xFFFFFF)
+            noteFill = rgb(0xFFFFFF)
+            baseStroke = rgb(0x000000)
+            highContrastStroke = rgb(0x000000)
+            baseEdge = rgb(0x262626)
+            highContrastEdge = rgb(0x000000)
+            baseGroupStroke = rgb(0x000000)
+            text = rgb(0x000000)
+            shadow = nil
         case (.contrast, .dark):
-            canvas = rgb(0x000000); fill = rgb(0x000000); noteFill = rgb(0x000000); baseStroke = rgb(0xFFFFFF); text = rgb(0xFFFFFF)
+            canvas = rgb(0x000000)
+            fill = rgb(0x000000)
+            noteFill = rgb(0x000000)
+            baseStroke = rgb(0xFFFFFF)
+            highContrastStroke = rgb(0xFFFFFF)
+            baseEdge = rgb(0xD9D9D9)
+            highContrastEdge = rgb(0xFFFFFF)
+            baseGroupStroke = rgb(0xFFFFFF)
+            text = rgb(0xFFFFFF)
+            shadow = nil
         }
 
-        let stroke = increasedContrast && themeID != .contrast ? text.withAlphaComponent(0.68) : baseStroke
-        let edgeAlpha: CGFloat = increasedContrast ? 0.85 : 0.55
-        let groupTitleAlpha: CGFloat = increasedContrast ? 0.88 : 0.7
+        let stroke = increasedContrast ? highContrastStroke : baseStroke
+        let edgeColor = increasedContrast ? highContrastEdge : baseEdge
+        let groupStrokeColor = increasedContrast ? highContrastStroke : baseGroupStroke
+        let groupTitleAlpha: CGFloat = increasedContrast ? 0.88 : 0.68
         let macaronSelection = appearance == .dark ? rgb(0x7CE0BA) : rgb(0x259B72)
         let selectionColor: NSColor = isEmphasized
             ? contrastingAccent(macaronSelection, canvas: canvas, fill: fill, ink: text)
             : text.withAlphaComponent(increasedContrast ? 0.65 : 0.50)
 
-        let shadow: NSColor? = themeID == .contrast
-            ? nil
-            : (appearance == .light ? rgb(0x000000, alpha: 0.055) : rgb(0x000000, alpha: 0.24))
-
         return Theme(
             id: themeID,
             appearance: appearance,
+            increasedContrast: increasedContrast,
             canvas: canvas,
             nodeFill: fill,
             noteFill: noteFill,
             nodeStroke: stroke,
             nodeText: text,
             nodeShadow: shadow,
-            edge: text.withAlphaComponent(edgeAlpha),
+            edge: edgeColor,
             edgeLabel: text,
             edgeLabelBackground: canvas,
             selection: selectionColor,
-            groupStroke: stroke,
+            groupStroke: groupStrokeColor,
             groupTitle: text.withAlphaComponent(groupTitleAlpha),
-            laneFill: fill.withAlphaComponent(0.35)
+            laneFill: fill.withAlphaComponent(appearance == .dark ? 0.28 : 0.45)
         )
     }
 
@@ -131,24 +187,46 @@ public struct Theme {
             }
             return NodeColorStyle(fill: nodeFill, stroke: stroke)
         case (_, .light):
+            if increasedContrast {
+                switch color {
+                case .default: return NodeColorStyle(fill: isNote ? noteFill : nodeFill, stroke: nodeStroke)
+                case .slate: return NodeColorStyle(fill: Self.rgb(0xF1F3F7), stroke: Self.rgb(0x697182))
+                case .blue: return NodeColorStyle(fill: Self.rgb(0xEBF4FF), stroke: Self.rgb(0x3B72BD))
+                case .green: return NodeColorStyle(fill: Self.rgb(0xE9F8F1), stroke: Self.rgb(0x28825E))
+                case .amber: return NodeColorStyle(fill: Self.rgb(0xFFF5E3), stroke: Self.rgb(0x9F6921))
+                case .red: return NodeColorStyle(fill: Self.rgb(0xFFEDF2), stroke: Self.rgb(0xBE4F6B))
+                case .purple: return NodeColorStyle(fill: Self.rgb(0xF3EEFF), stroke: Self.rgb(0x7458BD))
+                }
+            }
             switch color {
             case .default: return NodeColorStyle(fill: isNote ? noteFill : nodeFill, stroke: nodeStroke)
-            case .slate: return NodeColorStyle(fill: Self.rgb(0xF1F2F6), stroke: Self.rgb(0x747C8C))
-            case .blue: return NodeColorStyle(fill: Self.rgb(0xE8F3FF), stroke: Self.rgb(0x4F84CE))
-            case .green: return NodeColorStyle(fill: Self.rgb(0xE6F7EF), stroke: Self.rgb(0x368F6B))
-            case .amber: return NodeColorStyle(fill: Self.rgb(0xFFF4DF), stroke: Self.rgb(0xAD742A))
-            case .red: return NodeColorStyle(fill: Self.rgb(0xFFEBF0), stroke: Self.rgb(0xCC5E78))
-            case .purple: return NodeColorStyle(fill: Self.rgb(0xF2ECFF), stroke: Self.rgb(0x8266CA))
+            case .slate: return NodeColorStyle(fill: Self.rgb(0xF1F3F7), stroke: Self.rgb(0xC1C8D6))
+            case .blue: return NodeColorStyle(fill: Self.rgb(0xEBF4FF), stroke: Self.rgb(0x9DC2EE))
+            case .green: return NodeColorStyle(fill: Self.rgb(0xE9F8F1), stroke: Self.rgb(0x8CCFB1))
+            case .amber: return NodeColorStyle(fill: Self.rgb(0xFFF5E3), stroke: Self.rgb(0xE4BE7E))
+            case .red: return NodeColorStyle(fill: Self.rgb(0xFFEDF2), stroke: Self.rgb(0xE8A3B5))
+            case .purple: return NodeColorStyle(fill: Self.rgb(0xF3EEFF), stroke: Self.rgb(0xC0AEEC))
             }
         case (_, .dark):
+            if increasedContrast {
+                switch color {
+                case .default: return NodeColorStyle(fill: isNote ? noteFill : nodeFill, stroke: nodeStroke)
+                case .slate: return NodeColorStyle(fill: Self.rgb(0x252830), stroke: Self.rgb(0x9BA3B5))
+                case .blue: return NodeColorStyle(fill: Self.rgb(0x1A2738), stroke: Self.rgb(0x8CC0F5))
+                case .green: return NodeColorStyle(fill: Self.rgb(0x182B23), stroke: Self.rgb(0x7ED4B2))
+                case .amber: return NodeColorStyle(fill: Self.rgb(0x2E2517), stroke: Self.rgb(0xF2C572))
+                case .red: return NodeColorStyle(fill: Self.rgb(0x321E25), stroke: Self.rgb(0xF49BB0))
+                case .purple: return NodeColorStyle(fill: Self.rgb(0x272038), stroke: Self.rgb(0xBDA0F5))
+                }
+            }
             switch color {
             case .default: return NodeColorStyle(fill: isNote ? noteFill : nodeFill, stroke: nodeStroke)
-            case .slate: return NodeColorStyle(fill: Self.rgb(0x282B33), stroke: Self.rgb(0x9BA3B5))
-            case .blue: return NodeColorStyle(fill: Self.rgb(0x1D2A3A), stroke: Self.rgb(0x8CC0F5))
-            case .green: return NodeColorStyle(fill: Self.rgb(0x1B2E26), stroke: Self.rgb(0x7ED4B2))
-            case .amber: return NodeColorStyle(fill: Self.rgb(0x31281A), stroke: Self.rgb(0xF2C572))
-            case .red: return NodeColorStyle(fill: Self.rgb(0x342027), stroke: Self.rgb(0xF49BB0))
-            case .purple: return NodeColorStyle(fill: Self.rgb(0x2A223A), stroke: Self.rgb(0xBDA0F5))
+            case .slate: return NodeColorStyle(fill: Self.rgb(0x252830), stroke: Self.rgb(0x4B5263))
+            case .blue: return NodeColorStyle(fill: Self.rgb(0x1A2738), stroke: Self.rgb(0x3E638F))
+            case .green: return NodeColorStyle(fill: Self.rgb(0x182B23), stroke: Self.rgb(0x38735B))
+            case .amber: return NodeColorStyle(fill: Self.rgb(0x2E2517), stroke: Self.rgb(0x7D6135))
+            case .red: return NodeColorStyle(fill: Self.rgb(0x321E25), stroke: Self.rgb(0x854759))
+            case .purple: return NodeColorStyle(fill: Self.rgb(0x272038), stroke: Self.rgb(0x614E8F))
             }
         }
     }
@@ -190,7 +268,17 @@ public struct Theme {
     public func swatchColor(for color: NodeColor) -> NSColor {
         guard color != .default else { return nodeFill }
         if id == .contrast { return nodeColors(for: color).stroke }
-        if appearance == .dark { return nodeColors(for: color).stroke }
+        if appearance == .dark {
+            switch color {
+            case .default: return nodeFill
+            case .slate: return Self.rgb(0x8D96A8)
+            case .blue: return Self.rgb(0x7AB3F0)
+            case .green: return Self.rgb(0x6ECBA6)
+            case .amber: return Self.rgb(0xE8BC66)
+            case .red: return Self.rgb(0xEB8FA4)
+            case .purple: return Self.rgb(0xB396EE)
+            }
+        }
         switch color {
         case .default: return nodeFill
         case .slate: return Self.rgb(0xB8C0CF)

@@ -45,7 +45,7 @@ public enum SVGExporter {
             let middle = EdgeGeometry.midpoint(of: points)
             let appearance = MermaidAppearance(style: edge.style)
             let stroke = color(appearance.color("stroke") ?? theme.edge)
-            let width = num(appearance.width ?? 1.4)
+            let width = num(appearance.width ?? 1.2)
             if edge.ornament == .block || edge.ornament == .link {
                 let path = EdgeGeometry.blockPath(from: points[0], to: points[points.count - 1],
                                                   arrow: edge.effectiveArrow)
@@ -119,7 +119,7 @@ public enum SVGExporter {
         let appearance = MermaidAppearance(style: node.style)
         let fill = node.effectiveShape.drawsFill ? color(appearance.color("fill") ?? colors.fill) : "none"
         let stroke = color(appearance.color("stroke") ?? colors.stroke)
-        let width = num(appearance.width ?? 1)
+        let width = num(appearance.width ?? 1.15)
         let dash = appearance.dash?.map(num).joined(separator: " ")
         let pattern = dash.map { " stroke-dasharray=\"\($0)\"" } ?? ""
         var elements: [String] = []

@@ -318,7 +318,7 @@ public enum Renderer {
             guard visible.intersects(layout.hitBounds.insetBy(dx: -labelAllowanceX, dy: -labelAllowanceY)) else { continue }
             let selected = selection.contains(edge.id)
             let appearance = MermaidAppearance(style: edge.style)
-            let width = appearance.width ?? 1.4
+            let width = appearance.width ?? 1.2
             if let branch = flowBranches[edge.id] {
                 let color = branchColors[branch] ?? theme.flowBranchColor(branch)
                 branchColors[branch] = color
@@ -366,7 +366,7 @@ public enum Renderer {
     }
 
     private static func drawEdgeStroke(_ layout: EdgeLayout, ornament: EdgeOrnament?,
-                                       color: NSColor, background: NSColor, lineWidth: CGFloat = 1.4) {
+                                       color: NSColor, background: NSColor, lineWidth: CGFloat = 1.2) {
         color.setStroke()
         layout.stroke.lineWidth = lineWidth
         layout.stroke.stroke()
@@ -394,7 +394,7 @@ public enum Renderer {
         _ edge: Edge, from source: Node, to target: Node, points: [CGPoint]
     ) -> EdgeLayout {
         let arrow = edge.effectiveArrow
-        let trimmed = EdgeGeometry.trimmed(points, start: arrow == .both ? 6.8 : 0, end: arrow == .none ? 0 : 6.8)
+        let trimmed = EdgeGeometry.trimmed(points, start: arrow == .both ? 6.0 : 0, end: arrow == .none ? 0 : 6.0)
         // A route always contains both endpoints, even when they coincide.
         let last = points[points.count - 1]
         let block = edge.ornament == .block || edge.ornament == .link
@@ -478,7 +478,7 @@ public enum Renderer {
         let nodes = graph.nodesByID
         let theme = Theme.resolve(document.themeId, appearance: appearance)
         for node in graph.nodes {
-            let padding = (MermaidAppearance(style: node.style).width ?? 1) / 2 + (theme.nodeShadow == nil ? 0 : 6)
+            let padding = (MermaidAppearance(style: node.style).width ?? 1.15) / 2 + (theme.nodeShadow == nil ? 0 : 7)
             bounds = bounds.union(node.rect.cgRect.insetBy(dx: -padding, dy: -padding))
         }
         let routes = EdgeGeometry.polylines(in: graph)
@@ -486,7 +486,7 @@ public enum Renderer {
             guard let from = nodes[edge.from.node], let to = nodes[edge.to.node] else { continue }
             let pts = routes[edge.id] ?? EdgeGeometry.polyline(for: edge, from: from, to: to, obstacles: graph.nodes)
             let layout = makeEdgeLayout(edge, from: from, to: to, points: pts)
-            let width = (MermaidAppearance(style: edge.style).width ?? 1.4) / 2
+            let width = (MermaidAppearance(style: edge.style).width ?? 1.2) / 2
             bounds = bounds.union(layout.stroke.bounds.insetBy(dx: -width, dy: -width))
             if let arrow = layout.startArrow { bounds = bounds.union(arrow.bounds) }
             if let arrow = layout.endArrow { bounds = bounds.union(arrow.bounds) }
@@ -595,7 +595,7 @@ public enum Renderer {
             let drop = NSShadow()
             drop.shadowColor = color
             drop.shadowOffset = NSSize(width: 0, height: -1.5)
-            drop.shadowBlurRadius = 4
+            drop.shadowBlurRadius = 5
             return drop
         }
         for node in nodes {
@@ -607,7 +607,7 @@ public enum Renderer {
             let nodeText = appearance.color("color") ?? (node.customColorHex != nil ? theme.contrastingText(on: effectiveFill) : theme.nodeText)
             let shapeOutline = drawShapeReturningOutline(
                 for: node, fill: effectiveFill, stroke: appearance.color("stroke") ?? colors.stroke,
-                lineWidth: appearance.width ?? 1, shadow: sharedShadow, dash: appearance.dash ?? []
+                lineWidth: appearance.width ?? 1.15, shadow: sharedShadow, dash: appearance.dash ?? []
             )
             if selection.contains(node.id), node.id != hiddenTextNodeID {
                 let outline = nodeOutline(for: node, expansion: 2.5 / zoom)
@@ -727,14 +727,14 @@ public enum Renderer {
     }
 
     public static func drawShape(
-        for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1,
+        for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1.15,
         shadow: NSColor? = nil, dash: [CGFloat] = []
     ) {
         let drop: NSShadow? = shadow.map { color in
             let s = NSShadow()
             s.shadowColor = color
             s.shadowOffset = NSSize(width: 0, height: -1.5)
-            s.shadowBlurRadius = 4
+            s.shadowBlurRadius = 5
             return s
         }
         _ = drawShapeReturningOutline(for: node, fill: fill, stroke: stroke, lineWidth: lineWidth, shadow: drop, dash: dash)

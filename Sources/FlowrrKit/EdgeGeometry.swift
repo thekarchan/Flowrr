@@ -893,7 +893,7 @@ public enum EdgeGeometry {
     }
 
     /// 内凹燕尾箭头（4 点多边形：尖端 → 左翼 → 内凹尾槽 → 右翼），兼顾锐利度与线条衔接。
-    public static func arrowHead(at point: CGPoint, direction: CGVector, size: CGFloat = 10) -> [CGPoint] {
+    public static func arrowHead(at point: CGPoint, direction: CGVector, size: CGFloat = 8.8) -> [CGPoint] {
         let angle = atan2(direction.dy, direction.dx)
         let wingAngle: CGFloat = .pi / 8.5
         let notchDepth = size * 0.72
