@@ -456,4 +456,106 @@ final class CanvasInteractionTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(rMid[1].x - rShort[1].x, 24)
         XCTAssertGreaterThanOrEqual(rLong[1].x - rMid[1].x, 24)
     }
+
+    func testSegmentHandleAnchorAvoidsEdgeLabelsAndDropsWhenNoRoom() throws {
+        let top = Node(id: "n1", type: .decision, shape: .diamond, text: "是否创建修改任务？",
+                       pos: Vec2(x: 90, y: 100), size: Size2(w: 200, h: 65))
+        let bottom = Node(id: "n2", type: .actor, shape: .stadium, text: "结束",
+                          pos: Vec2(x: 150, y: 500), size: Size2(w: 80, h: 36))
+        let labeledEdge = Edge(id: "e1", from: Endpoint(node: "n1", port: .e), to: Endpoint(node: "n2", port: .e), label: "否")
+        let points = EdgeGeometry.polyline(for: labeledEdge, from: top, to: bottom)
+        let segment = try XCTUnwrap(EdgeGeometry.draggableSegments(for: labeledEdge, points: points).first)
+
+        // 无障碍物时保持在线段中点
+        let unobstructed = try XCTUnwrap(EdgeGeometry.segmentHandleAnchor(
+            for: segment, pillLength: 14, pillThickness: 5, avoiding: []
+        ))
+        XCTAssertEqual(unobstructed.x, segment.midpoint.x, accuracy: 0.01)
+        XCTAssertEqual(unobstructed.y, segment.midpoint.y, accuracy: 0.01)
+
+        // 有标签（如「否」）时沿线段平移避让，不与标签重叠
+        let decorations = Renderer.edgeDecorationRects(for: labeledEdge, points: points)
+        XCTAssertEqual(decorations.count, 1)
+        let shifted = try XCTUnwrap(EdgeGeometry.segmentHandleAnchor(
+            for: segment, pillLength: 14, pillThickness: 5, avoiding: decorations, clearance: 8
+        ))
+        XCTAssertEqual(shifted.x, segment.midpoint.x, accuracy: 0.01)
+        let pillRect = CGRect(x: shifted.x - 2.5, y: shifted.y - 7, width: 5, height: 14)
+        XCTAssertFalse(pillRect.insetBy(dx: -7.9, dy: -7.9).intersects(decorations[0]))
+
+        // 水平线段同样避让中段标签
+        let hSeg = EdgeGeometry.SegmentHandle(
+            segmentIndex: 1, orientation: .horizontal,
+            start: CGPoint(x: 100, y: 200), end: CGPoint(x: 340, y: 200)
+        )
+        let hLabel = CGRect(x: 200, y: 190, width: 40, height: 20)
+        let hAnchor = try XCTUnwrap(EdgeGeometry.segmentHandleAnchor(
+            for: hSeg, pillLength: 14, pillThickness: 5, avoiding: [hLabel], clearance: 8
+        ))
+        XCTAssertEqual(hAnchor.y, 200, accuracy: 0.01)
+        let hPill = CGRect(x: hAnchor.x - 7, y: hAnchor.y - 2.5, width: 14, height: 5)
+        XCTAssertFalse(hPill.insetBy(dx: -7.9, dy: -7.9).intersects(hLabel))
+
+        // 线段过短且被标签完全占据时返回 nil，避免遮挡标签
+        let shortSeg = EdgeGeometry.SegmentHandle(
+            segmentIndex: 1, orientation: .vertical,
+            start: CGPoint(x: 100, y: 100), end: CGPoint(x: 100, y: 136)
+        )
+        let bigLabel = CGRect(x: 80, y: 105, width: 40, height: 26)
+        XCTAssertNil(EdgeGeometry.segmentHandleAnchor(
+            for: shortSeg, pillLength: 14, pillThickness: 5, avoiding: [bigLabel], clearance: 8
+        ))
+    }
+
+    func testSpeechBubbleTailFollowsNearestFlowchartNodeOnAllFourSides() throws {
+        let box = Node(id: "p1", type: .process, text: "关联的病史确认单",
+                       pos: Vec2(x: 100, y: 200), size: Size2(w: 160, h: 40))
+        let farBox = Node(id: "p2", type: .process, text: "远端步骤",
+                          pos: Vec2(x: 700, y: 200), size: Size2(w: 140, h: 40))
+        let otherNote = Node(id: "n_other", type: .note, text: "另一条注释",
+                             pos: Vec2(x: 280, y: 250), size: Size2(w: 120, h: 36))
+
+        // 气泡在流程框右侧 → 尾巴朝左指向流程框
+        let noteRight = Node(id: "n1", type: .note, text: "关联之前的继承病史单",
+                             pos: Vec2(x: 280, y: 202), size: Size2(w: 160, h: 36))
+        let targetRight = try XCTUnwrap(Renderer.speechBubbleTargetRect(for: noteRight, in: [box, farBox, otherNote, noteRight]))
+        XCTAssertEqual(targetRight, box.rect.cgRect)
+        let gLeft = Renderer.speechBubbleGeometry(in: noteRight.rect.cgRect, pointingAt: targetRight)
+        XCTAssertEqual(gLeft.tailSide, .left)
+        XCTAssertLessThan(gLeft.tailTip.x, noteRight.rect.cgRect.minX)
+
+        // 气泡在流程框左侧 → 尾巴朝右
+        let noteLeft = Node(id: "n2", type: .note, text: "左侧说明",
+                            pos: Vec2(x: -80, y: 202), size: Size2(w: 150, h: 36))
+        let gRight = Renderer.speechBubbleGeometry(in: noteLeft.rect.cgRect, pointingAt: box.rect.cgRect)
+        XCTAssertEqual(gRight.tailSide, .right)
+        XCTAssertGreaterThan(gRight.tailTip.x, noteLeft.rect.cgRect.maxX)
+
+        // 气泡在流程框下方 → 尾巴朝上
+        let noteBelow = Node(id: "n3", type: .note, text: "下方说明",
+                             pos: Vec2(x: 110, y: 265), size: Size2(w: 140, h: 36))
+        let gTop = Renderer.speechBubbleGeometry(in: noteBelow.rect.cgRect, pointingAt: box.rect.cgRect)
+        XCTAssertEqual(gTop.tailSide, .top)
+        XCTAssertLessThan(gTop.tailTip.y, noteBelow.rect.cgRect.minY)
+
+        // 气泡在流程框上方 → 尾巴朝下
+        let noteAbove = Node(id: "n4", type: .note, text: "上方说明",
+                             pos: Vec2(x: 110, y: 135), size: Size2(w: 140, h: 36))
+        let gBottom = Renderer.speechBubbleGeometry(in: noteAbove.rect.cgRect, pointingAt: box.rect.cgRect)
+        XCTAssertEqual(gBottom.tailSide, .bottom)
+        XCTAssertGreaterThan(gBottom.tailTip.y, noteAbove.rect.cgRect.maxY)
+
+        // 图中没有流程框时回退到默认左下尾巴
+        XCTAssertNil(Renderer.speechBubbleTargetRect(for: noteRight, in: [noteRight, otherNote]))
+        let fallback = Renderer.speechBubbleGeometry(in: noteRight.rect.cgRect, pointingAt: nil)
+        XCTAssertEqual(fallback.tailSide, .bottom)
+        XCTAssertTrue(fallback.hasTail)
+
+        // 路径包围盒与 SVG 导出同步反映左指尾巴
+        let outline = Renderer.nodeOutline(for: noteRight, in: [box, noteRight])
+        XCTAssertLessThan(outline.bounds.minX, noteRight.rect.cgRect.minX)
+        let doc = FlowDocument(graph: Graph(nodes: [box, noteRight]))
+        let svg = SVGExporter.svg(document: doc)
+        XCTAssertTrue(svg.contains("L 273 "))
+    }
 }

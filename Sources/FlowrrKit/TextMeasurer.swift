@@ -146,12 +146,9 @@ public enum TextMeasurer {
         guard shape.isExtended || shape.hasConstrainedLabelArea else {
             let measured = measure(text: text, widthMode: mode,
                                    fixedWidth: node.size.w, limits: node.textWidthLimits, style: style)
-            if mode == .fixed {
-                return Size2(w: measured.w, h: max(measured.h, node.size.h))
-            }
             if mode == .auto, let explicitShape = node.shape {
                 let minimum = explicitShape.placementSize
-                return Size2(w: max(measured.w, minimum.w), h: max(measured.h, minimum.h))
+                return Size2(w: max(measured.w, minimum.w), h: measured.h)
             }
             return measured
         }
@@ -196,7 +193,7 @@ public enum TextMeasurer {
 
         let innerHeight = Self.height(for: text, width: max(1, width * areaWidth), style: style)
         let baseMinHeight = shape == .diamond ? max(minimum.h, 58) : minimum.h
-        let minHeight = mode == .fixed ? max(baseMinHeight, node.size.h) : baseMinHeight
+        let minHeight = (mode == .fixed && shape.isContainer) ? max(baseMinHeight, node.size.h) : baseMinHeight
         let height = max(minHeight, innerHeight / areaHeight)
         if shape == .square || shape == .circle {
             let side = quantize(max(width, height))

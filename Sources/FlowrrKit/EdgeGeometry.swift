@@ -1002,6 +1002,93 @@ extension EdgeGeometry {
         return handles
     }
 
+    /// 计算可拖拽线段手柄的绘制中心：默认位于线段中点；若与标签等障碍区域重叠，则沿线段平移避让，无足够空间时返回 nil。
+    public static func segmentHandleAnchor(
+        for segment: SegmentHandle,
+        pillLength: CGFloat,
+        pillThickness: CGFloat,
+        avoiding obstacles: [CGRect],
+        clearance: CGFloat = 8,
+        endpointClearance: CGFloat = 8
+    ) -> CGPoint? {
+        let mid = segment.midpoint
+        let pillW = segment.orientation == .horizontal ? pillLength : pillThickness
+        let pillH = segment.orientation == .horizontal ? pillThickness : pillLength
+        let defaultRect = CGRect(x: mid.x - pillW / 2, y: mid.y - pillH / 2, width: pillW, height: pillH)
+            .insetBy(dx: -clearance, dy: -clearance)
+        if !obstacles.contains(where: { !$0.isNull && !$0.isEmpty && $0.intersects(defaultRect) }) {
+            return mid
+        }
+
+        let halfPill = pillLength / 2
+        let halfThick = pillThickness / 2
+        let segMin: CGFloat
+        let segMax: CGFloat
+        let fixedCoord: CGFloat
+        let midCoord: CGFloat
+        if segment.orientation == .vertical {
+            segMin = min(segment.start.y, segment.end.y)
+            segMax = max(segment.start.y, segment.end.y)
+            fixedCoord = mid.x
+            midCoord = mid.y
+        } else {
+            segMin = min(segment.start.x, segment.end.x)
+            segMax = max(segment.start.x, segment.end.x)
+            fixedCoord = mid.y
+            midCoord = mid.x
+        }
+
+        let usableMin = segMin + endpointClearance + halfPill
+        let usableMax = segMax - endpointClearance - halfPill
+        guard usableMin <= usableMax else { return nil }
+
+        var blocked: [(CGFloat, CGFloat)] = []
+        for rect in obstacles {
+            guard !rect.isNull && !rect.isEmpty else { continue }
+            if segment.orientation == .vertical {
+                guard rect.minX - clearance - halfThick < fixedCoord,
+                      rect.maxX + clearance + halfThick > fixedCoord else { continue }
+                blocked.append((rect.minY - clearance - halfPill, rect.maxY + clearance + halfPill))
+            } else {
+                guard rect.minY - clearance - halfThick < fixedCoord,
+                      rect.maxY + clearance + halfThick > fixedCoord else { continue }
+                blocked.append((rect.minX - clearance - halfPill, rect.maxX + clearance + halfPill))
+            }
+        }
+        blocked.sort { $0.0 < $1.0 }
+
+        var free: [(CGFloat, CGFloat)] = []
+        var cursor = usableMin
+        for (bMin, bMax) in blocked {
+            if bMax <= cursor { continue }
+            if bMin >= usableMax { break }
+            if bMin > cursor {
+                free.append((cursor, min(bMin, usableMax)))
+            }
+            cursor = max(cursor, bMax)
+            if cursor > usableMax { break }
+        }
+        if cursor <= usableMax {
+            free.append((cursor, usableMax))
+        }
+        guard !free.isEmpty else { return nil }
+
+        var bestCoord: CGFloat?
+        var bestDist = CGFloat.greatestFiniteMagnitude
+        for (lo, hi) in free {
+            let candidate = min(max(midCoord, lo), hi)
+            let dist = abs(candidate - midCoord)
+            if dist < bestDist - 0.001 {
+                bestDist = dist
+                bestCoord = candidate
+            }
+        }
+        guard let coord = bestCoord else { return nil }
+        return segment.orientation == .vertical
+            ? CGPoint(x: fixedCoord, y: coord)
+            : CGPoint(x: coord, y: fixedCoord)
+    }
+
     /// 命中测试：检测光标是否落在该正交连线的可拖拽线段上（避开起止端点圆柄区域）。
     public static func segmentHit(
         at point: CGPoint,

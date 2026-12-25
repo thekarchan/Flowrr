@@ -253,7 +253,7 @@ public enum Renderer {
         guard !selection.isEmpty else { return .null }
         var bounds = CGRect.null
         for node in graph.nodes where selection.contains(node.id) {
-            let outline = nodeOutline(for: node, expansion: 4)
+            let outline = nodeOutline(for: node, expansion: 4, in: graph.nodes)
             if !outline.isEmpty { bounds = bounds.union(outline.bounds) }
         }
         let groupBounds = GraphGrouping.bounds(in: graph)
@@ -479,7 +479,10 @@ public enum Renderer {
         let theme = Theme.resolve(document.themeId, appearance: appearance)
         for node in graph.nodes {
             let padding = (MermaidAppearance(style: node.style).width ?? 1.15) / 2 + (theme.nodeShadow == nil ? 0 : 7)
-            bounds = bounds.union(node.rect.cgRect.insetBy(dx: -padding, dy: -padding))
+            let baseRect = node.effectiveShape == .note
+                ? nodeOutline(for: node, in: graph.nodes).bounds
+                : node.rect.cgRect
+            bounds = bounds.union(baseRect.insetBy(dx: -padding, dy: -padding))
         }
         let routes = EdgeGeometry.polylines(in: graph)
         for edge in graph.edges {
@@ -566,6 +569,24 @@ public enum Renderer {
         return LabelLayout(text: string, size: edgeLabelSize(for: text))
     }
 
+    /// 返回连线所有可见装饰（中段标签、起止端点标签与消息图标）的画布包围盒，用于交互手柄避让。
+    public static func edgeDecorationRects(for edge: Edge, points: [CGPoint]) -> [CGRect] {
+        guard !points.isEmpty else { return [] }
+        let midpoint = EdgeGeometry.midpoint(of: points)
+        let endpoints = EdgeGeometry.endpointLabelPositions(points)
+        var rects: [CGRect] = []
+        if edge.ornament == .message {
+            rects.append(EdgeGeometry.messageIcon(at: midpoint).outline.boundingBoxOfPath)
+        }
+        for (label, point) in [(edge.label, EdgeGeometry.labelPosition(for: edge, at: midpoint)),
+                               (edge.sourceLabel, endpoints.source),
+                               (edge.targetLabel, endpoints.target)] {
+            guard let label, !label.isEmpty else { continue }
+            rects.append(labelRect(edgeLabelSize(for: label), at: point))
+        }
+        return rects
+    }
+
     private static func labelRect(_ size: CGSize, at point: CGPoint) -> CGRect {
         CGRect(
             x: point.x - size.width / 2 - 4,
@@ -600,17 +621,20 @@ public enum Renderer {
         }
         for node in nodes {
             let rect = node.rect.cgRect
-            guard visible.intersects(rect) else { continue }
+            let cullRect = node.effectiveShape == .note ? rect.insetBy(dx: -12, dy: -12) : rect
+            guard visible.intersects(cullRect) else { continue }
             let colors = theme.nodeColors(for: node.nodeColor, customHex: node.customColorHex, isNote: node.effectiveShape == .note)
             let appearance = MermaidAppearance(style: node.style)
             let effectiveFill = appearance.color("fill") ?? colors.fill
             let nodeText = appearance.color("color") ?? (node.customColorHex != nil ? theme.contrastingText(on: effectiveFill) : theme.nodeText)
+            let bubbleTarget = speechBubbleTargetRect(for: node, in: nodes)
             let shapeOutline = drawShapeReturningOutline(
                 for: node, fill: effectiveFill, stroke: appearance.color("stroke") ?? colors.stroke,
-                lineWidth: appearance.width ?? 1.15, shadow: sharedShadow, dash: appearance.dash ?? []
+                lineWidth: appearance.width ?? 1.15, shadow: sharedShadow, dash: appearance.dash ?? [],
+                speechBubbleTarget: bubbleTarget
             )
             if selection.contains(node.id), node.id != hiddenTextNodeID {
-                let outline = nodeOutline(for: node, expansion: 2.5 / zoom)
+                let outline = nodeOutline(for: node, expansion: 2.5 / zoom, speechBubbleTarget: bubbleTarget)
                 theme.selection.setStroke()
                 outline.lineJoinStyle = .round
                 outline.lineCapStyle = .round
@@ -645,53 +669,177 @@ public enum Renderer {
         }
     }
 
+    public enum SpeechBubbleTailSide: Equatable {
+        case top, right, bottom, left
+    }
+
     public struct SpeechBubbleGeometry {
         public let rect: CGRect
         public let cornerRadius: CGFloat
-        public let tailLeft: CGFloat
-        public let tailRight: CGFloat
+        public let tailSide: SpeechBubbleTailSide
+        public let tailStart: CGFloat
+        public let tailEnd: CGFloat
         public let tailTip: CGPoint
-        public var hasTail: Bool { tailRight > tailLeft }
+        public var hasTail: Bool { tailEnd > tailStart }
+        public var tailLeft: CGFloat { tailStart }
+        public var tailRight: CGFloat { tailEnd }
     }
 
-    public static func speechBubbleGeometry(in rect: CGRect, expansion: CGFloat = 0) -> SpeechBubbleGeometry {
-        let radius = min(10 + expansion, rect.height / 2, rect.width / 2)
-        let availableBottom = rect.width - radius * 2
-        guard availableBottom >= 10 else {
-            return SpeechBubbleGeometry(rect: rect, cornerRadius: radius, tailLeft: 0, tailRight: 0, tailTip: .zero)
+    /// 为注释气泡（`.note`）查找最近的非注释、非容器流程框，用于自动调整尾巴朝向。
+    public static func speechBubbleTargetRect(for node: Node, in nodes: [Node]) -> CGRect? {
+        guard node.effectiveShape == .note else { return nil }
+        let source = node.rect.cgRect
+        var best: (rect: CGRect, edgeDist: CGFloat, centerDist: CGFloat)?
+        for candidate in nodes where candidate.id != node.id {
+            let shape = candidate.effectiveShape
+            guard candidate.type != .note, !shape.isContainer,
+                  shape != .note, shape != .text, shape != .textBox,
+                  shape != .foldedNote, shape != .wedgeCallout else { continue }
+            let target = candidate.rect.cgRect
+            let dx = max(0, max(source.minX - target.maxX, target.minX - source.maxX))
+            let dy = max(0, max(source.minY - target.maxY, target.minY - source.maxY))
+            let edgeDist = hypot(dx, dy)
+            let centerDist = hypot(source.midX - target.midX, source.midY - target.midY)
+            if let current = best {
+                if edgeDist < current.edgeDist - 0.01
+                    || (abs(edgeDist - current.edgeDist) <= 0.01 && centerDist < current.centerDist) {
+                    best = (target, edgeDist, centerDist)
+                }
+            } else {
+                best = (target, edgeDist, centerDist)
+            }
         }
-        let tailWidth = min(11, availableBottom * 0.35)
-        let tailLeft = rect.minX + radius + min(8, (availableBottom - tailWidth) * 0.25)
-        let tailRight = tailLeft + tailWidth
-        let tailHeight = 7 + expansion * 0.5
-        let tailTip = CGPoint(x: tailLeft - 2.5, y: rect.maxY + tailHeight)
-        return SpeechBubbleGeometry(
-            rect: rect, cornerRadius: radius, tailLeft: tailLeft, tailRight: tailRight, tailTip: tailTip
-        )
+        return best?.rect
     }
 
-    public static func speechBubblePath(in rect: CGRect, expansion: CGFloat = 0) -> NSBezierPath {
-        let bubble = speechBubbleGeometry(in: rect, expansion: expansion)
+    public static func speechBubbleGeometry(
+        in rect: CGRect, expansion: CGFloat = 0, pointingAt targetRect: CGRect? = nil
+    ) -> SpeechBubbleGeometry {
+        let radius = min(10 + expansion, rect.height / 2, rect.width / 2)
+        let tailHeight = 7 + expansion * 0.5
+        guard let target = targetRect else {
+            let availableBottom = rect.width - radius * 2
+            guard availableBottom >= 10 else {
+                return SpeechBubbleGeometry(rect: rect, cornerRadius: radius, tailSide: .bottom,
+                                            tailStart: 0, tailEnd: 0, tailTip: .zero)
+            }
+            let tailWidth = min(11, availableBottom * 0.35)
+            let tailLeft = rect.minX + radius + min(8, (availableBottom - tailWidth) * 0.25)
+            let tailRight = tailLeft + tailWidth
+            let tailTip = CGPoint(x: tailLeft - 2.5, y: rect.maxY + tailHeight)
+            return SpeechBubbleGeometry(
+                rect: rect, cornerRadius: radius, tailSide: .bottom,
+                tailStart: tailLeft, tailEnd: tailRight, tailTip: tailTip
+            )
+        }
+
+        let leftGap = rect.minX - target.maxX
+        let rightGap = target.minX - rect.maxX
+        let topGap = rect.minY - target.maxY
+        let bottomGap = target.minY - rect.maxY
+        let hGap = max(leftGap, rightGap)
+        let vGap = max(topGap, bottomGap)
+        var side: SpeechBubbleTailSide
+        if hGap > 0 || vGap > 0 {
+            if hGap >= vGap {
+                side = leftGap >= rightGap ? .left : .right
+            } else {
+                side = topGap >= bottomGap ? .top : .bottom
+            }
+        } else {
+            let nx = (target.midX - rect.midX) / max(rect.width, 1)
+            let ny = (target.midY - rect.midY) / max(rect.height, 1)
+            if abs(nx) >= abs(ny) {
+                side = nx < 0 ? .left : .right
+            } else {
+                side = ny < 0 ? .top : .bottom
+            }
+        }
+
+        if (side == .left || side == .right), (rect.height - radius * 2) < 6 {
+            side = target.midY < rect.midY ? .top : .bottom
+        }
+
+        switch side {
+        case .left, .right:
+            let available = rect.height - radius * 2
+            guard available >= 6 else {
+                return SpeechBubbleGeometry(rect: rect, cornerRadius: radius, tailSide: side,
+                                            tailStart: 0, tailEnd: 0, tailTip: .zero)
+            }
+            let tailWidth = min(10, available * 0.65)
+            let overlapMin = max(rect.minY, target.minY)
+            let overlapMax = min(rect.maxY, target.maxY)
+            let aimY = overlapMin <= overlapMax ? (overlapMin + overlapMax) / 2 : target.midY
+            let minCenter = rect.minY + radius + tailWidth / 2
+            let maxCenter = rect.maxY - radius - tailWidth / 2
+            let centerY = min(max(aimY, minCenter), maxCenter)
+            let lean = min(max((target.midY - centerY) * 0.15, -3.0), 3.0)
+            let tipX = side == .left ? rect.minX - tailHeight : rect.maxX + tailHeight
+            return SpeechBubbleGeometry(
+                rect: rect, cornerRadius: radius, tailSide: side,
+                tailStart: centerY - tailWidth / 2,
+                tailEnd: centerY + tailWidth / 2,
+                tailTip: CGPoint(x: tipX, y: centerY + lean)
+            )
+        case .top, .bottom:
+            let available = rect.width - radius * 2
+            guard available >= 10 else {
+                return SpeechBubbleGeometry(rect: rect, cornerRadius: radius, tailSide: side,
+                                            tailStart: 0, tailEnd: 0, tailTip: .zero)
+            }
+            let tailWidth = min(11, available * 0.35)
+            let overlapMin = max(rect.minX, target.minX)
+            let overlapMax = min(rect.maxX, target.maxX)
+            let aimX = overlapMin <= overlapMax ? (overlapMin + overlapMax) / 2 : target.midX
+            let minCenter = rect.minX + radius + tailWidth / 2
+            let maxCenter = rect.maxX - radius - tailWidth / 2
+            let centerX = min(max(aimX, minCenter), maxCenter)
+            let lean = min(max((target.midX - centerX) * 0.15, -3.0), 3.0)
+            let tipY = side == .top ? rect.minY - tailHeight : rect.maxY + tailHeight
+            return SpeechBubbleGeometry(
+                rect: rect, cornerRadius: radius, tailSide: side,
+                tailStart: centerX - tailWidth / 2,
+                tailEnd: centerX + tailWidth / 2,
+                tailTip: CGPoint(x: centerX + lean, y: tipY)
+            )
+        }
+    }
+
+    public static func speechBubblePath(
+        in rect: CGRect, expansion: CGFloat = 0, pointingAt targetRect: CGRect? = nil
+    ) -> NSBezierPath {
+        let bubble = speechBubbleGeometry(in: rect, expansion: expansion, pointingAt: targetRect)
         let r = bubble.cornerRadius
         let k = r * 0.5522847498
         let path = NSBezierPath()
         path.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        if bubble.hasTail, bubble.tailSide == .top {
+            path.line(to: CGPoint(x: bubble.tailStart, y: rect.minY))
+            path.line(to: bubble.tailTip)
+            path.line(to: CGPoint(x: bubble.tailEnd, y: rect.minY))
+        }
         path.line(to: CGPoint(x: rect.maxX - r, y: rect.minY))
         path.curve(
             to: CGPoint(x: rect.maxX, y: rect.minY + r),
             controlPoint1: CGPoint(x: rect.maxX - r + k, y: rect.minY),
             controlPoint2: CGPoint(x: rect.maxX, y: rect.minY + r - k)
         )
+        if bubble.hasTail, bubble.tailSide == .right {
+            path.line(to: CGPoint(x: rect.maxX, y: bubble.tailStart))
+            path.line(to: bubble.tailTip)
+            path.line(to: CGPoint(x: rect.maxX, y: bubble.tailEnd))
+        }
         path.line(to: CGPoint(x: rect.maxX, y: rect.maxY - r))
         path.curve(
             to: CGPoint(x: rect.maxX - r, y: rect.maxY),
             controlPoint1: CGPoint(x: rect.maxX, y: rect.maxY - r + k),
             controlPoint2: CGPoint(x: rect.maxX - r + k, y: rect.maxY)
         )
-        if bubble.hasTail {
-            path.line(to: CGPoint(x: bubble.tailRight, y: rect.maxY))
+        if bubble.hasTail, bubble.tailSide == .bottom {
+            path.line(to: CGPoint(x: bubble.tailEnd, y: rect.maxY))
             path.line(to: bubble.tailTip)
-            path.line(to: CGPoint(x: bubble.tailLeft, y: rect.maxY))
+            path.line(to: CGPoint(x: bubble.tailStart, y: rect.maxY))
         }
         path.line(to: CGPoint(x: rect.minX + r, y: rect.maxY))
         path.curve(
@@ -699,6 +847,11 @@ public enum Renderer {
             controlPoint1: CGPoint(x: rect.minX + r - k, y: rect.maxY),
             controlPoint2: CGPoint(x: rect.minX, y: rect.maxY - r + k)
         )
+        if bubble.hasTail, bubble.tailSide == .left {
+            path.line(to: CGPoint(x: rect.minX, y: bubble.tailEnd))
+            path.line(to: bubble.tailTip)
+            path.line(to: CGPoint(x: rect.minX, y: bubble.tailStart))
+        }
         path.line(to: CGPoint(x: rect.minX, y: rect.minY + r))
         path.curve(
             to: CGPoint(x: rect.minX + r, y: rect.minY),
@@ -709,9 +862,19 @@ public enum Renderer {
         return path
     }
 
-    public static func nodeOutline(for node: Node, expansion: CGFloat = 0) -> NSBezierPath {
+    public static func nodeOutline(
+        for node: Node, expansion: CGFloat = 0, in nodes: [Node] = []
+    ) -> NSBezierPath {
+        nodeOutline(for: node, expansion: expansion, speechBubbleTarget: speechBubbleTargetRect(for: node, in: nodes))
+    }
+
+    public static func nodeOutline(
+        for node: Node, expansion: CGFloat = 0, speechBubbleTarget: CGRect?
+    ) -> NSBezierPath {
         let rect = node.rect.cgRect.insetBy(dx: -expansion, dy: -expansion)
-        if node.effectiveShape == .note { return speechBubblePath(in: rect, expansion: expansion) }
+        if node.effectiveShape == .note {
+            return speechBubblePath(in: rect, expansion: expansion, pointingAt: speechBubbleTarget)
+        }
         if node.effectiveShape == .roundRect {
             let base = ShapeGeometry.roundRectCornerRadius(in: node.rect.cgRect)
             let radius = min(base + expansion, rect.height / 2, rect.width / 2)
@@ -728,7 +891,7 @@ public enum Renderer {
 
     public static func drawShape(
         for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1.15,
-        shadow: NSColor? = nil, dash: [CGFloat] = []
+        shadow: NSColor? = nil, dash: [CGFloat] = [], in nodes: [Node] = []
     ) {
         let drop: NSShadow? = shadow.map { color in
             let s = NSShadow()
@@ -737,50 +900,61 @@ public enum Renderer {
             s.shadowBlurRadius = 5
             return s
         }
-        _ = drawShapeReturningOutline(for: node, fill: fill, stroke: stroke, lineWidth: lineWidth, shadow: drop, dash: dash)
+        let target = speechBubbleTargetRect(for: node, in: nodes)
+        _ = drawShapeReturningOutline(for: node, fill: fill, stroke: stroke, lineWidth: lineWidth,
+                                      shadow: drop, dash: dash, speechBubbleTarget: target)
     }
 
     private static func drawShapeReturningOutline(
         for node: Node, fill: NSColor, stroke: NSColor, lineWidth: CGFloat = 1,
-        shadow: NSShadow? = nil, dash: [CGFloat] = []
+        shadow: NSShadow? = nil, dash: [CGFloat] = [], speechBubbleTarget: CGRect? = nil
     ) -> CGPath {
         let shape = node.effectiveShape
-        let geometry = ShapeGeometry.make(shape, in: node.rect.cgRect)
-        guard let context = NSGraphicsContext.current else { return geometry.outline }
+        let outlinePath: CGPath
+        let detailsPath: CGPath
+        if shape == .note {
+            outlinePath = speechBubblePath(in: node.rect.cgRect, pointingAt: speechBubbleTarget).cgPath
+            detailsPath = CGMutablePath()
+        } else {
+            let geometry = ShapeGeometry.make(shape, in: node.rect.cgRect)
+            outlinePath = geometry.outline
+            detailsPath = geometry.details
+        }
+        guard let context = NSGraphicsContext.current else { return outlinePath }
         let cg = context.cgContext
         stroke.setStroke()
-        if !geometry.outline.isEmpty {
+        if !outlinePath.isEmpty {
             if shape.drawsFill {
                 if let shadow {
                     context.saveGraphicsState()
                     shadow.set()
                     fill.setFill()
-                    cg.addPath(geometry.outline)
+                    cg.addPath(outlinePath)
                     cg.fillPath()
                     context.restoreGraphicsState()
                 } else {
                     fill.setFill()
-                    cg.addPath(geometry.outline)
+                    cg.addPath(outlinePath)
                     cg.fillPath()
                 }
             }
             cg.setLineWidth(lineWidth)
             cg.setLineJoin(.round)
             cg.setLineDash(phase: 0, lengths: dash)
-            cg.addPath(geometry.outline)
+            cg.addPath(outlinePath)
             cg.strokePath()
             if !dash.isEmpty {
                 cg.setLineDash(phase: 0, lengths: [])
             }
         }
-        if !geometry.details.isEmpty {
+        if !detailsPath.isEmpty {
             cg.setLineWidth(lineWidth)
             cg.setLineJoin(.round)
             cg.setLineCap(.round)
-            cg.addPath(geometry.details)
+            cg.addPath(detailsPath)
             cg.strokePath()
         }
-        return geometry.outline
+        return outlinePath
     }
 
     public static func contains(_ point: CGPoint, in node: Node, tolerance: CGFloat) -> Bool {

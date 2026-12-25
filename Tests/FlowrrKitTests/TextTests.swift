@@ -44,17 +44,38 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(size.w, 200, accuracy: 0.5)
     }
 
-    func testExplicitPlacedRectDoesNotCollapseBelowPlacementSizeWhenEditing() {
+    func testNodeHeightAdaptsToTextHeightAcrossAutoFixedAndHorizontalResize() {
         let placed = Node(id: "r1", type: .process, shape: .rect, text: "", pos: .zero, size: NodeShape.rect.placementSize)
         let edited = TextMeasurer.measure(text: "这是什么意思", for: placed)
         XCTAssertGreaterThanOrEqual(edited.w, NodeShape.rect.placementSize.w)
-        XCTAssertGreaterThanOrEqual(edited.h, NodeShape.rect.placementSize.h)
+        XCTAssertEqual(edited.h, TextMeasurer.height(for: "这是什么意思", width: edited.w), accuracy: 0.5)
 
         let resized = Node(id: "r2", type: .process, shape: .rect, text: "", pos: .zero,
                            size: Size2(w: 200, h: 100), widthMode: .fixed)
         let fixedEdited = TextMeasurer.measure(text: "短", for: resized)
         XCTAssertEqual(fixedEdited.w, 200, accuracy: 0.5)
-        XCTAssertEqual(fixedEdited.h, 100, accuracy: 0.5)
+        XCTAssertEqual(fixedEdited.h, TextMeasurer.height(for: "短", width: 200), accuracy: 0.5)
+        XCTAssertLessThan(fixedEdited.h, 100)
+
+        // 水平拖拽变宽使多行变单行时，高度同步收紧；变窄换行时，高度同步增高
+        let longText = "咨询调整病史表单内容，作废关联的《病史确认单》"
+        let node = Node(id: "r3", type: .process, text: longText,
+                        pos: Vec2(x: 100, y: 100), size: Size2(w: 280, h: 80), widthMode: .fixed)
+        let start = node.rect.cgRect
+        let widened = CanvasInteraction.resizedNodeRect(
+            for: node, from: start, handle: .right, to: CGPoint(x: 520, y: start.midY)
+        )
+        XCTAssertEqual(widened.width, 420, accuracy: 0.5)
+        XCTAssertEqual(widened.height, CGFloat(TextMeasurer.height(for: longText, width: 420)), accuracy: 0.5)
+        XCTAssertLessThan(widened.height, start.height)
+        XCTAssertEqual(widened.midY, start.midY, accuracy: 0.5)
+
+        let narrowed = CanvasInteraction.resizedNodeRect(
+            for: node, from: start, handle: .right, to: CGPoint(x: 240, y: start.midY)
+        )
+        XCTAssertEqual(narrowed.width, 140, accuracy: 0.5)
+        XCTAssertEqual(narrowed.height, CGFloat(TextMeasurer.height(for: longText, width: 140)), accuracy: 0.5)
+        XCTAssertGreaterThan(narrowed.height, widened.height)
     }
 
     func testMeasureIsQuantized() {

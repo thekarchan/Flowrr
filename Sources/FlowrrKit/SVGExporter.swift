@@ -100,7 +100,7 @@ public enum SVGExporter {
         for node in document.graph.nodes {
             let rect = node.rect.cgRect
             out += "    <g id=\"\(escape(node.id))\">\n"
-            if let shape = shapeElement(node: node, rect: rect, theme: theme) {
+            if let shape = shapeElement(node: node, rect: rect, theme: theme, nodes: document.graph.nodes) {
                 out += "      " + shape + "\n"
             }
             out += textElements(node: node, theme: theme)
@@ -113,8 +113,18 @@ public enum SVGExporter {
 
     // MARK: 形状
 
-    private static func shapeElement(node: Node, rect: CGRect, theme: Theme) -> String? {
-        let geometry = ShapeGeometry.make(node.effectiveShape, in: rect)
+    private static func shapeElement(node: Node, rect: CGRect, theme: Theme, nodes: [Node]) -> String? {
+        let outline: CGPath
+        let details: CGPath
+        if node.effectiveShape == .note {
+            let target = Renderer.speechBubbleTargetRect(for: node, in: nodes)
+            outline = Renderer.speechBubblePath(in: rect, pointingAt: target).cgPath
+            details = CGMutablePath()
+        } else {
+            let geometry = ShapeGeometry.make(node.effectiveShape, in: rect)
+            outline = geometry.outline
+            details = geometry.details
+        }
         let colors = theme.nodeColors(for: node.nodeColor, customHex: node.customColorHex, isNote: node.effectiveShape == .note)
         let appearance = MermaidAppearance(style: node.style)
         let fill = node.effectiveShape.drawsFill ? color(appearance.color("fill") ?? colors.fill) : "none"
@@ -123,11 +133,11 @@ public enum SVGExporter {
         let dash = appearance.dash?.map(num).joined(separator: " ")
         let pattern = dash.map { " stroke-dasharray=\"\($0)\"" } ?? ""
         var elements: [String] = []
-        if !geometry.outline.isEmpty {
-            elements.append("<path d=\"\(pathData(geometry.outline))\" fill=\"\(fill)\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"\(pattern) stroke-linejoin=\"round\"/>")
+        if !outline.isEmpty {
+            elements.append("<path d=\"\(pathData(outline))\" fill=\"\(fill)\" stroke=\"\(stroke)\" stroke-width=\"\(width)\"\(pattern) stroke-linejoin=\"round\"/>")
         }
-        if !geometry.details.isEmpty {
-            elements.append("<path d=\"\(pathData(geometry.details))\" fill=\"none\" stroke=\"\(stroke)\" stroke-width=\"\(width)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
+        if !details.isEmpty {
+            elements.append("<path d=\"\(pathData(details))\" fill=\"none\" stroke=\"\(stroke)\" stroke-width=\"\(width)\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>")
         }
         return elements.isEmpty ? nil : elements.joined(separator: "\n      ")
     }

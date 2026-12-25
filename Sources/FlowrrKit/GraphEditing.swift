@@ -46,7 +46,9 @@ public enum GraphEditing {
             node.textStyle = after
             if after.size != before.size || after.face != before.face {
                 let measured = TextMeasurer.measure(text: node.text, for: node)
-                let newSize = Size2(w: max(node.size.w, measured.w), h: max(node.size.h, measured.h))
+                let newSize = node.effectiveShape.isContainer
+                    ? Size2(w: max(node.size.w, measured.w), h: max(node.size.h, measured.h))
+                    : Size2(w: node.widthMode == .fixed ? node.size.w : max(node.size.w, measured.w), h: measured.h)
                 node.pos = TextMeasurer.textResizePosition(for: node, from: node.pos, oldSize: node.size, newSize: newSize)
                 node.size = newSize
             }

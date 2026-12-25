@@ -1067,7 +1067,7 @@ final class CanvasNSView: NSView {
         }
 
         Renderer.drawShape(for: node, fill: (type == .note ? theme.noteFill : theme.nodeFill).withAlphaComponent(0.75),
-                           stroke: theme.selection, lineWidth: 1.5)
+                           stroke: theme.selection, lineWidth: 1.5, in: flow.graph.nodes)
         if let shape, [.text, .textBox, .listItem].contains(shape) {
             theme.selection.setStroke()
             let border = Renderer.nodeOutline(for: node)
@@ -1156,7 +1156,7 @@ final class CanvasNSView: NSView {
     private func hoverOutline(for id: String) -> NSBezierPath? {
         let preview = documentForDrawing
         if let node = preview.graph.node(id) {
-            return Renderer.nodeOutline(for: node, expansion: 2 / transform.zoom)
+            return Renderer.nodeOutline(for: node, expansion: 2 / transform.zoom, in: flow.graph.nodes)
         }
         guard let edge = preview.graph.edges.first(where: { $0.id == id }),
               preview.graph.node(edge.from.node) != nil, preview.graph.node(edge.to.node) != nil,
@@ -1191,12 +1191,24 @@ final class CanvasNSView: NSView {
            flow.graph.node(edge.from.node) != nil, flow.graph.node(edge.to.node) != nil {
             let points = edgePolyline(for: edge, in: flow.graph)
             let segments = EdgeGeometry.draggableSegments(for: edge, points: points)
+            let labelObstacles = Renderer.edgeDecorationRects(for: edge, points: points)
+            let pillLength = 14.0 / zoom
+            let pillThickness = 5.0 / zoom
+            let clearance = 8.0 / zoom
+            let endpointClearance = 8.0 / zoom
             for segment in segments {
-                let mid = segment.midpoint
-                let pillW: CGFloat = (segment.orientation == .horizontal ? 14.0 : 5.0) / zoom
-                let pillH: CGFloat = (segment.orientation == .horizontal ? 5.0 : 14.0) / zoom
+                guard let anchor = EdgeGeometry.segmentHandleAnchor(
+                    for: segment,
+                    pillLength: pillLength,
+                    pillThickness: pillThickness,
+                    avoiding: labelObstacles,
+                    clearance: clearance,
+                    endpointClearance: endpointClearance
+                ) else { continue }
+                let pillW: CGFloat = segment.orientation == .horizontal ? pillLength : pillThickness
+                let pillH: CGFloat = segment.orientation == .horizontal ? pillThickness : pillLength
                 let corner = min(pillW, pillH) / 2
-                let rect = CGRect(x: mid.x - pillW / 2, y: mid.y - pillH / 2, width: pillW, height: pillH)
+                let rect = CGRect(x: anchor.x - pillW / 2, y: anchor.y - pillH / 2, width: pillW, height: pillH)
                 let pill = NSBezierPath(roundedRect: rect, xRadius: corner, yRadius: corner)
                 theme.canvas.setFill()
                 pill.fill()
@@ -1753,9 +1765,16 @@ final class CanvasNSView: NSView {
         case .resize(let nodeID, let handle, let startRect, _):
             let point = documentPoint(event)
             let preserveAspectRatio = event.modifierFlags.contains(.shift)
-            let resized = CanvasInteraction.resizedRect(
-                from: startRect, handle: handle, to: point, preserveAspectRatio: preserveAspectRatio
-            )
+            let resized: CGRect
+            if let node = flow.graph.node(nodeID) {
+                resized = CanvasInteraction.resizedNodeRect(
+                    for: node, from: startRect, handle: handle, to: point, preserveAspectRatio: preserveAspectRatio
+                )
+            } else {
+                resized = CanvasInteraction.resizedRect(
+                    from: startRect, handle: handle, to: point, preserveAspectRatio: preserveAspectRatio
+                )
+            }
             pointerGesture = .resize(nodeID: nodeID, handle: handle, startRect: startRect, currentRect: resized)
         case .resizeGroup(let groupID, let handle, let startRect, _):
             let point = documentPoint(event)

@@ -114,6 +114,31 @@ public enum CanvasInteraction {
         return CGPoint(x: x, y: y)
     }
 
+    /// 拖拽节点手柄缩放矩形：非容器节点水平拖拽左右边（非等比）时，高度自动适配新宽度下的文本排版高度。
+    public static func resizedNodeRect(
+        for node: Node,
+        from start: CGRect,
+        handle: ResizeHandle,
+        to point: CGPoint,
+        preserveAspectRatio: Bool = false,
+        minSize: CGSize = CGSize(width: 48, height: 32)
+    ) -> CGRect {
+        let resized = resizedRect(
+            from: start, handle: handle, to: point,
+            preserveAspectRatio: preserveAspectRatio, minSize: minSize
+        )
+        guard !preserveAspectRatio, (handle == .left || handle == .right), !node.effectiveShape.isContainer else {
+            return resized
+        }
+        var probe = node
+        probe.size = Size2(w: Double(resized.width), h: Double(resized.height))
+        probe.widthMode = .fixed
+        let fitted = TextMeasurer.measure(text: node.text, for: probe)
+        let newH = CGFloat(fitted.h)
+        let newY = ((start.midY - newH / 2) * 2).rounded() / 2
+        return CGRect(x: resized.minX, y: newY, width: resized.width, height: newH)
+    }
+
     public static func resizedRect(
         from start: CGRect,
         corner: ResizeCorner,
